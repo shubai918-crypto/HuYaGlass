@@ -380,15 +380,34 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     ]);
   }
 
+  // ★ 1.22 玻璃 toggle：isToggled 报选中语义 + tintColor 强调色胶囊
   Widget _chip(String label, bool selected, Color tint, VoidCallback onTap) {
-    return GestureDetector(
+    return GlassButton.custom(
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-        decoration: BoxDecoration(color: selected ? tint.withOpacity(0.10) : const Color(0xFFF2F3F5), border: Border.all(color: selected ? tint : Colors.transparent, width: 1), borderRadius: BorderRadius.circular(999)),
+      isToggled: selected,
+      tintColor: selected ? tint : null,
+      useOwnLayer: true,
+      quality: GlassQuality.premium,
+      height: 36,
+      shape: const LiquidRoundedSuperellipse(borderRadius: 18),
+      settings: LiquidGlassSettings(
+        glassColor: selected ? tint.withOpacity(0.16) : const Color(0x33FFFFFF),
+        thickness: 10,
+        blur: 6,
+        saturation: 1.3,
+        refractiveIndex: 1.15,
+        lightIntensity: 0.2,
+        shadowElevation: 0.6,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           if (selected) ...[Icon(Icons.check, size: 12, color: tint), const SizedBox(width: 4)],
-          Text(label, style: TextStyle(color: selected ? tint : const Color(0xFF3C4248), fontSize: 12, fontWeight: selected ? FontWeight.w700 : FontWeight.w400)),
+          Text(label,
+              style: TextStyle(
+                  color: selected ? tint : const Color(0xFF3C4248),
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w400)),
         ]),
       ),
     );
@@ -400,12 +419,17 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
       builder: (_) => SafeArea(child: Padding(padding: const EdgeInsets.symmetric(vertical: 8),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             const Padding(padding: EdgeInsets.fromLTRB(16, 8, 16, 8), child: Align(alignment: Alignment.centerLeft, child: Text('弹幕设置', style: TextStyle(color: kText, fontSize: 15, fontWeight: FontWeight.w700)))),
-            Obx(() => ListTile(title: const Text('飘屏显示礼物弹幕', style: TextStyle(color: kText, fontSize: 14)), trailing: Switch(value: c.showGiftOverlay.value, activeColor: kAccent, onChanged: (v) => c.showGiftOverlay.value = v))),
-            Obx(() => ListTile(title: const Text('列表显示礼物弹幕', style: TextStyle(color: kText, fontSize: 14)), trailing: Switch(value: c.showGiftList.value, activeColor: kAccent, onChanged: (v) => c.showGiftList.value = v))),
+            Obx(() => ListTile(
+                  title: const Text('飘屏显示礼物弹幕', style: TextStyle(color: kText, fontSize: 14)),
+                  trailing: GlassSwitch(value: c.showGiftOverlay.value, activeColor: kAccent, useOwnLayer: true, quality: GlassQuality.premium, onChanged: (v) => c.showGiftOverlay.value = v),
+                )),
+            Obx(() => ListTile(
+                  title: const Text('列表显示礼物弹幕', style: TextStyle(color: kText, fontSize: 14)),
+                  trailing: GlassSwitch(value: c.showGiftList.value, activeColor: kAccent, useOwnLayer: true, quality: GlassQuality.premium, onChanged: (v) => c.showGiftList.value = v),
+                )),
           ]))),
     );
   }
-}
 
 class _LightSheet extends StatelessWidget {
   final Widget child;
