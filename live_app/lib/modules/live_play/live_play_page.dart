@@ -316,25 +316,20 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     ]);
   }
 
-  // ★ iOS27 材质但低霜低纱 → 更通透，底字糊化透出
+  // ★ iOS26 clear 折射胶囊：低白纱 + 厚 rim 折射 + 菲涅尔亮边 + 锐高光 + 色散
   LiquidGlassSettings _barGlass() => LiquidGlassSettings(
-        glassColor: const Color(0x30FFFFFF),
-        saturation: 1.6,
-        blur: 8,
-        blurWeight: 0.8,
-        frost: 10,
-        frostOpacity: 0.35,
-        frostClamp: 0.4,
-        frostWeight: 1.2,
-        thickness: 8,
-        refractiveIndex: 1.2,
-        lensModel: GlassLensModel.paraxial,
-        lightIntensity: 0,
-        fresnelStrength: 0,
-        chromaticAberration: 0,
-        rimShade: 1,
-        rimLight: 1,
-        shadowElevation: 0.6,
+        glassColor: const Color(0x1AFFFFFF),
+        bodyMode: GlassBodyMode.clear,
+        thickness: 24,
+        blur: 4,
+        refractiveIndex: 1.4,
+        chromaticAberration: 0.02,
+        fresnelStrength: 1.0,
+        lightIntensity: 0.6,
+        ambientStrength: 0,
+        saturation: 1.3,
+        specularSharpness: GlassSpecularSharpness.sharp,
+        shadowElevation: 1.5,
       );
 
   LiquidGlassSettings _hdrGlass() => _barGlass();
@@ -430,6 +425,7 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
           ]))),
     );
   }
+}
 
 class _LightSheet extends StatelessWidget {
   final Widget child;
@@ -757,18 +753,33 @@ class _DanmakuListState extends State<_DanmakuList> {
     });
   }
 
+  // ★ iOS26 clear 折射胶囊（右竖条同款）
   LiquidGlassSettings _stripGlass() => LiquidGlassSettings(
-        glassColor: const Color(0x30FFFFFF), saturation: 1.6, blur: 8, blurWeight: 0.8,
-        frost: 10, frostOpacity: 0.35, frostClamp: 0.4, frostWeight: 1.2, thickness: 8,
-        refractiveIndex: 1.2, lensModel: GlassLensModel.paraxial, lightIntensity: 0,
-        fresnelStrength: 0, chromaticAberration: 0, rimShade: 1, rimLight: 1, shadowElevation: 0.6,
+        glassColor: const Color(0x1AFFFFFF),
+        bodyMode: GlassBodyMode.clear,
+        thickness: 24,
+        blur: 4,
+        refractiveIndex: 1.4,
+        chromaticAberration: 0.02,
+        fresnelStrength: 1.0,
+        lightIntensity: 0.6,
+        ambientStrength: 0,
+        saturation: 1.3,
+        specularSharpness: GlassSpecularSharpness.sharp,
+        shadowElevation: 1.5,
       );
 
   void _showDanmakuSettingsLocal(LivePlayController c) {
     showModalBottomSheet(context: context, backgroundColor: kCard, shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))), builder: (_) => SafeArea(child: Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Column(mainAxisSize: MainAxisSize.min, children: [
       const Padding(padding: EdgeInsets.fromLTRB(16, 8, 16, 8), child: Align(alignment: Alignment.centerLeft, child: Text('弹幕设置', style: TextStyle(color: kText, fontSize: 15, fontWeight: FontWeight.w700)))),
-      Obx(() => ListTile(title: const Text('飘屏显示礼物弹幕', style: TextStyle(color: kText, fontSize: 14)), trailing: Switch(value: c.showGiftOverlay.value, activeColor: kAccent, onChanged: (v) => c.showGiftOverlay.value = v))),
-      Obx(() => ListTile(title: const Text('列表显示礼物弹幕', style: TextStyle(color: kText, fontSize: 14)), trailing: Switch(value: c.showGiftList.value, activeColor: kAccent, onChanged: (v) => c.showGiftList.value = v))),
+      Obx(() => ListTile(
+            title: const Text('飘屏显示礼物弹幕', style: TextStyle(color: kText, fontSize: 14)),
+            trailing: GlassSwitch(value: c.showGiftOverlay.value, activeColor: kAccent, useOwnLayer: true, quality: GlassQuality.premium, onChanged: (v) => c.showGiftOverlay.value = v),
+          )),
+      Obx(() => ListTile(
+            title: const Text('列表显示礼物弹幕', style: TextStyle(color: kText, fontSize: 14)),
+            trailing: GlassSwitch(value: c.showGiftList.value, activeColor: kAccent, useOwnLayer: true, quality: GlassQuality.premium, onChanged: (v) => c.showGiftList.value = v),
+          )),
     ]))));
   }
 }
