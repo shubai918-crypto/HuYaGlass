@@ -39,7 +39,7 @@ class LivePlayPage extends StatefulWidget {
 class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderStateMixin {
   late final LivePlayController c = Get.put(LivePlayController());
   late final TabController _tab = TabController(length: 3, vsync: this);
-  final ValueNotifier<bool> _menuOpenNotifier = ValueNotifier(false); // ★ 菜单状态锁（防穿透 pop）
+  final ValueNotifier<bool> _menuOpenNotifier = ValueNotifier(false);
   bool _chromeVisible = false;
   bool _videoReady = false;
   Worker? _nameWorker;
@@ -92,7 +92,6 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
 
   Widget _buildPortrait(BuildContext context) {
     final top = MediaQuery.of(context).padding.top;
-    // ★ 防穿透 Pop：菜单打开期间 canPop=false，锁死底层路由
     return ValueListenableBuilder<bool>(
       valueListenable: _menuOpenNotifier,
       builder: (context, isMenuOpen, _) {
@@ -138,7 +137,6 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
               ]),
               Positioned(
                 left: 14, right: 14, bottom: 12,
-                // ★ GlassBackdropGroup：pill + 图标组共享一次 backdrop 读取
                 child: GlassMaterialize(visible: _chromeVisible, child: GlassBackdropGroup(child: _bottomBar())),
               ),
             ]),
@@ -263,7 +261,6 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     );
   }
 
-  // ★ 底栏：左薄 pill + 右 GlassButtonGroup.icons（单一玻璃面，onTap）
   Widget _bottomBar() {
     return Row(children: [
       Expanded(
@@ -272,7 +269,7 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
           height: 48,
           useOwnLayer: true,
           quality: GlassQuality.premium,
-          shape: const LiquidRoundedSuperellipse(borderRadius: 24),
+          shape: const LiquidRoundedRectangle(borderRadius: 999),
           settings: _hdrGlass(),
           stretch: 1.0, resistance: 0.03, interactionScale: 1.05,
           anchorStretchSettings: const AnchorStretchSettings(
@@ -316,7 +313,6 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     ]);
   }
 
-  // ★ iOS26 clear 折射胶囊：低白纱 + 厚 rim 折射 + 菲涅尔亮边 + 锐高光 + 色散
   LiquidGlassSettings _barGlass() => LiquidGlassSettings(
         glassColor: const Color(0x1AFFFFFF),
         bodyMode: GlassBodyMode.clear,
@@ -338,7 +334,6 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     showModalBottomSheet(context: context, isScrollControlled: true, backgroundColor: Colors.transparent, builder: (_) => _LightSheet(child: _qualityContent()));
   }
 
-  // ★ 180ms 快速转场 + 面板内 GlassTextField autofocus → 点开即弹输入法
   void _openComposeSheet({bool focusEmoji = false}) {
     showModalBottomSheet(
       context: context,
@@ -375,7 +370,7 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     ]);
   }
 
-  // ★ 1.22 玻璃 toggle：isToggled 报选中语义 + tintColor 强调色胶囊
+  // ★ 纯圆弧胶囊（LiquidRoundedRectangle + 999）：与底栏同款 clear 折射玻璃胶囊
   Widget _chip(String label, bool selected, Color tint, VoidCallback onTap) {
     return GlassButton.custom(
       onTap: onTap,
@@ -383,26 +378,31 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
       tintColor: selected ? tint : null,
       useOwnLayer: true,
       quality: GlassQuality.premium,
-      height: 36,
-      shape: const LiquidRoundedSuperellipse(borderRadius: 18),
+      height: 40,
+      shape: const LiquidRoundedRectangle(borderRadius: 999),
       settings: LiquidGlassSettings(
-        glassColor: selected ? tint.withOpacity(0.16) : const Color(0x33FFFFFF),
-        thickness: 10,
-        blur: 6,
+        glassColor: selected ? tint.withOpacity(0.22) : const Color(0x1AFFFFFF),
+        bodyMode: GlassBodyMode.clear,
+        thickness: 16,
+        blur: 4,
+        refractiveIndex: 1.3,
+        chromaticAberration: 0.015,
+        fresnelStrength: 0.8,
+        lightIntensity: 0.4,
+        ambientStrength: 0,
         saturation: 1.3,
-        refractiveIndex: 1.15,
-        lightIntensity: 0.2,
-        shadowElevation: 0.6,
+        specularSharpness: GlassSpecularSharpness.medium,
+        shadowElevation: 0.8,
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14),
+        padding: const EdgeInsets.symmetric(horizontal: 18),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          if (selected) ...[Icon(Icons.check, size: 12, color: tint), const SizedBox(width: 4)],
+          if (selected) ...[Icon(Icons.check, size: 13, color: tint), const SizedBox(width: 5)],
           Text(label,
               style: TextStyle(
                   color: selected ? tint : const Color(0xFF3C4248),
-                  fontSize: 12,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w400)),
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
         ]),
       ),
     );
@@ -513,7 +513,6 @@ class _DanmakuComposeBodyState extends State<_DanmakuComposeBody> {
   Widget build(BuildContext context) {
     final entries = HuyaDanmakuClient.emoteRegistry.entries.toList();
     return Column(mainAxisSize: MainAxisSize.min, children: [
-      // ★ GlassTextField：solid 零 shader 井 + autofocus，开面板即聚焦弹输入法
       GlassTextField(
         controller: widget.c.inputController,
         focusNode: _fn,
@@ -651,7 +650,6 @@ class _DanmakuListState extends State<_DanmakuList> {
   Color _contentColor(int rgb) { final c = Color(rgb); final l = (0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue) / 255; return l > 0.62 ? const Color(0xFF3C4248) : c; }
   LiquidGlassSettings _menuGlass() => LiquidGlassSettings(glassColor: const Color(0xE61C1C1E), thickness: 24, blur: 14, lightIntensity: 0.25, saturation: 1.1, refractiveIndex: 1.1, specularSharpness: GlassSpecularSharpness.medium, shadowElevation: 3.0);
 
-  // ★ 原生 GlassContextMenu：lift + morph + glide；预览可框选；450ms 延迟解锁防退房
   void _showDanmakuMenu(DanmakuMessage m, Offset pos) {
     widget.menuOpen.value = true;
     final content = m.isGift ? '${m.nickname} 送 ${m.giftName} x${m.giftCount}' : m.content;
@@ -730,7 +728,6 @@ class _DanmakuListState extends State<_DanmakuList> {
       if (list.isEmpty) return Center(child: Text(c.danmakuStatus.value, style: const TextStyle(color: Color(0xFFA6ADB5))));
       return Stack(children: [
         Scrollbar(controller: _sc, thumbVisibility: true, thickness: 4, radius: const Radius.circular(4), child: ListView.builder(controller: _sc, padding: const EdgeInsets.fromLTRB(12, 8, 12, 84), itemCount: list.length, itemBuilder: (_, i) => _item(c, list[i]))),
-        // ★ 右竖条：GlassButtonGroup.icons(vertical)，单一玻璃面，onTap
         Positioned(
           right: 8, bottom: 84,
           child: GlassButtonGroup.icons(
@@ -753,7 +750,6 @@ class _DanmakuListState extends State<_DanmakuList> {
     });
   }
 
-  // ★ iOS26 clear 折射胶囊（右竖条同款）
   LiquidGlassSettings _stripGlass() => LiquidGlassSettings(
         glassColor: const Color(0x1AFFFFFF),
         bodyMode: GlassBodyMode.clear,
