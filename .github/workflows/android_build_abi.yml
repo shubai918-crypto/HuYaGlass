@@ -53,6 +53,32 @@ jobs:
           rm -rf .dart_tool
           flutter pub get
 
+      - name: Diagnose AGP contract
+        run: |
+          FLUTTER_ROOT=$(dirname $(dirname $(readlink -f $(which flutter))))
+          echo "FLUTTER_ROOT=$FLUTTER_ROOT"
+          echo "===== Flutter 自带 gradle 插件绑定的 AGP ====="
+          grep -rn "com.android.tools.build:gradle" "$FLUTTER_ROOT/packages/flutter_tools/gradle/" | head
+
+          flutter create --platforms android --project-name probe /tmp/probe
+          echo "===== 3.50 官方模板三件套 ====="
+          grep -E 'com.android.application|kotlin.android' /tmp/probe/android/settings.gradle.kts
+          grep distributionUrl /tmp/probe/android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Sync Gradle triple from Flutter template
+        run: |
+          cp /tmp/probe/android/gradle/wrapper/gradle-wrapper.properties \
+             live_app/android/gradle/wrapper/gradle-wrapper.properties
+
+          AGP=$(grep -oP 'id\("com\.android\.application"\) version "\K[^"]+' /tmp/probe/android/settings.gradle.kts)
+          KOTLIN=$(grep -oP 'id\("org\.jetbrains\.kotlin\.android"\) version "\K[^"]+' /tmp/probe/android/settings.gradle.kts)
+
+          sed -i -E "s|(id\(\"com.android.application\"\) version \")[^\"]+|\1$AGP|" live_app/android/settings.gradle.kts
+          sed -i -E "s|(id\(\"org.jetbrains.kotlin.android\"\) version \")[^\"]+|\1$KOTLIN|" live_app/android/settings.gradle.kts
+
+          echo " synced AGP=$AGP Kotlin=$KOTLIN"
+          cat live_app/android/settings.gradle.kts
+          
       # 4. 构建 APK（按 ABI 拆分）★ 修复缩进 + 跳过依赖校验
       - name: Build APK
         run: |
