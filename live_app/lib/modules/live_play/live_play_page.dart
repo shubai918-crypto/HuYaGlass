@@ -209,7 +209,8 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
                 GlassMenu(
                   settings: _menuLightGlass(),
                   quality: GlassQuality.premium,
-                  menuWidth: 210,
+                  menuWidth: 250,
+                  useRootOverlay: true,
                   triggerBuilder: (context, toggle) => GlassButton.custom(
                     onTap: toggle, width: 40, height: 40, shape: const LiquidOval(), quality: GlassQuality.standard, useOwnLayer: true,
                     settings: LiquidGlassSettings(glassColor: Colors.white.withOpacity(0.14), thickness: 18, blur: 8, lightIntensity: 0.4),
@@ -313,9 +314,11 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     ]);
   }
 
+  // ★ iOS26 clear 折射胶囊 + 1.23 sizeAdaptive 光学：低白纱/厚 rim/菲涅尔亮边/锐高光/色散
   LiquidGlassSettings _barGlass() => LiquidGlassSettings(
         glassColor: const Color(0x1AFFFFFF),
         bodyMode: GlassBodyMode.clear,
+        sizeAdaptive: true,
         thickness: 24,
         blur: 4,
         refractiveIndex: 1.4,
@@ -370,11 +373,11 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     ]);
   }
 
-  // ★ 纯圆弧胶囊（LiquidRoundedRectangle + 999）：与底栏同款 clear 折射玻璃胶囊
+  // ★ 纯圆弧胶囊 + isChecked 单选语义（1.23 #571）：与底栏同款 clear 折射玻璃
   Widget _chip(String label, bool selected, Color tint, VoidCallback onTap) {
     return GlassButton.custom(
       onTap: onTap,
-      isToggled: selected,
+      isChecked: selected,
       tintColor: selected ? tint : null,
       useOwnLayer: true,
       quality: GlassQuality.premium,
@@ -383,6 +386,7 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
       settings: LiquidGlassSettings(
         glassColor: selected ? tint.withOpacity(0.22) : const Color(0x1AFFFFFF),
         bodyMode: GlassBodyMode.clear,
+        sizeAdaptive: true,
         thickness: 16,
         blur: 4,
         refractiveIndex: 1.3,
@@ -753,6 +757,7 @@ class _DanmakuListState extends State<_DanmakuList> {
   LiquidGlassSettings _stripGlass() => LiquidGlassSettings(
         glassColor: const Color(0x1AFFFFFF),
         bodyMode: GlassBodyMode.clear,
+        sizeAdaptive: true,
         thickness: 24,
         blur: 4,
         refractiveIndex: 1.4,
