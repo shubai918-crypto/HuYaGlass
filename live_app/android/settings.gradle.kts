@@ -17,9 +17,10 @@ pluginManagement {
 }
 
 plugins {
+    id("dev.flutter.flutter-plugin-loader") version "1.0.0"
+    // 与 Flutter 3.50.0 官方模板一致（升级 Flutter 后必须同步这三个版本）
     id("com.android.application") version "9.3.1" apply false
     id("org.jetbrains.kotlin.android") version "2.4.20" apply false
-    distributionUrl=https\://services.gradle.org/distributions/gradle-9.5.0-all.zip
 }
 
 include(":app")
