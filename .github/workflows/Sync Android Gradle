@@ -1,0 +1,21 @@
+- name: Sync Android Gradle versions with Flutter SDK
+        run: |
+          flutter --version
+          flutter create --platforms android --project-name probe /tmp/probe
+
+          # 1) Gradle wrapper 直接用模板的
+          cp /tmp/probe/android/gradle/wrapper/gradle-wrapper.properties \
+             live_app/android/gradle/wrapper/gradle-wrapper.properties
+
+          # 2) 从模板读出 AGP / Kotlin 版本，写回本项目
+          AGP=$(grep -oP 'id\("com\.android\.application"\) version "\K[^"]+' /tmp/probe/android/settings.gradle.kts)
+          KOTLIN=$(grep -oP 'id\("org\.jetbrains\.kotlin\.android"\) version "\K[^"]+' /tmp/probe/android/settings.gradle.kts)
+          echo "Template AGP=$AGP  Kotlin=$KOTLIN"
+
+          sed -i -E "s|(id\(\"com.android.application\"\) version \")[^\"]+|\1$AGP|" live_app/android/settings.gradle.kts
+          sed -i -E "s|(id\(\"org.jetbrains.kotlin.android\"\) version \")[^\"]+|\1$KOTLIN|" live_app/android/settings.gradle.kts
+
+          echo "===== 同步后的 settings.gradle.kts ====="
+          cat live_app/android/settings.gradle.kts
+          echo "===== app/build.gradle.kts（排查用）====="
+          cat live_app/android/app/build.gradle.kts
