@@ -54,19 +54,6 @@ jobs:
           flutter pub get
 
       
-      - name: Sync Gradle triple from Flutter template
-        run: |
-          cp /tmp/probe/android/gradle/wrapper/gradle-wrapper.properties \
-             live_app/android/gradle/wrapper/gradle-wrapper.properties
-
-          AGP=$(grep -oP 'id\("com\.android\.application"\) version "\K[^"]+' /tmp/probe/android/settings.gradle.kts)
-          KOTLIN=$(grep -oP 'id\("org\.jetbrains\.kotlin\.android"\) version "\K[^"]+' /tmp/probe/android/settings.gradle.kts)
-
-          sed -i -E "s|(id\(\"com.android.application\"\) version \")[^\"]+|\1$AGP|" live_app/android/settings.gradle.kts
-          sed -i -E "s|(id\(\"org.jetbrains.kotlin.android\"\) version \")[^\"]+|\1$KOTLIN|" live_app/android/settings.gradle.kts
-
-          echo " synced AGP=$AGP Kotlin=$KOTLIN"
-          cat live_app/android/settings.gradle.kts
           
       # 4. 构建 APK（按 ABI 拆分）★ 修复缩进 + 跳过依赖校验
       - name: Build APK
