@@ -314,7 +314,7 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     ]);
   }
 
-  // ★ iOS26 clear 折射胶囊 + 1.23 sizeAdaptive 光学：低白纱/厚 rim/菲涅尔亮边/锐高光/色散
+  // ★ iOS26 clear 折射胶囊 + sizeAdaptive 光学：低白纱/厚 rim/菲涅尔亮边/锐高光/色散
   LiquidGlassSettings _barGlass() => LiquidGlassSettings(
         glassColor: const Color(0x1AFFFFFF),
         bodyMode: GlassBodyMode.clear,
@@ -359,11 +359,16 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
         GestureDetector(onTap: () => Navigator.of(context).pop(), child: const Icon(Icons.close, color: Color(0xFFA6ADB5), size: 18)),
       ]),
       const SizedBox(height: 12),
+      // ★ 不再用 Opacity 包 premium 玻璃（1.25.3 修的正是这个错位/裁切场景）
+      //   禁用态交给 GlassButton.enabled，由玻璃内部调暗
       Obx(() => Wrap(spacing: 10, runSpacing: 10, children: [
             for (final q in c.qualities)
-              Opacity(
-                opacity: c.badQualities.contains(q.name) ? 0.4 : 1,
-                child: _chip(q.name, q.name == c.currentQuality.value, const Color(0xFF00B8D4), () => c.switchQuality(q)),
+              _chip(
+                q.name,
+                q.name == c.currentQuality.value,
+                const Color(0xFF00B8D4),
+                () => c.switchQuality(q),
+                enabled: !c.badQualities.contains(q.name),
               ),
           ])),
       const SizedBox(height: 18),
@@ -373,10 +378,11 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     ]);
   }
 
-  // ★ 纯圆弧胶囊 + isChecked 单选语义（1.23 #571）：与底栏同款 clear 折射玻璃
-  Widget _chip(String label, bool selected, Color tint, VoidCallback onTap) {
+  // ★ 纯圆弧胶囊 + isChecked 单选语义 + enabled 原生禁用态
+  Widget _chip(String label, bool selected, Color tint, VoidCallback onTap, {bool enabled = true}) {
     return GlassButton.custom(
       onTap: onTap,
+      enabled: enabled,
       isChecked: selected,
       tintColor: selected ? tint : null,
       useOwnLayer: true,
@@ -473,7 +479,7 @@ class _DanmakuComposeBodyState extends State<_DanmakuComposeBody> {
     _fn.addListener(_onFocus);
   }
 
-  void _onFocus() { if (_fn.hasFocus) setState(() { _emojiOpen = false; _phraseOpen = false; }); }
+  void _onFocus() { if (_fn.hasFocus && mounted) setState(() { _emojiOpen = false; _phraseOpen = false; }); }
   @override
   void dispose() { _fn.removeListener(_onFocus); _fn.dispose(); super.dispose(); }
 
@@ -498,19 +504,48 @@ class _DanmakuComposeBodyState extends State<_DanmakuComposeBody> {
     tc.text = text.replaceRange(start, end, ''); tc.selection = TextSelection.collapsed(offset: start); setState(() {});
   }
 
+  // ★ 关完所有路由再清空输入框：避免 pop 期间同步通知底栏 rebuild
   Future<void> _sendFlow() async {
-    final t = widget.c.inputController.text.trim(); if (t.isEmpty || _sending) return;
-    setState(() => _sending = true); _fn.unfocus(); final nav = Navigator.of(context);
+    final t = widget.c.inputController.text.trim();
+    if (t.isEmpty || _sending) return;
+    setState(() => _sending = true);
+    _fn.unfocus();
+    final nav = Navigator.of(context);
+    final overlay = Overlay.maybeOf(context, rootOverlay: true); // ★ 提前抓住 overlay，pop 后仍可用
     showDialog(context: context, barrierDismissible: false, builder: (_) => const _SendingCard());
     try { widget.c.sendDanmaku(t); await Future.delayed(const Duration(milliseconds: 400)); } catch (_) {}
-    if (mounted) nav.pop();
-    if (mounted) { _toast('发送成功'); widget.c.inputController.clear(); nav.pop(); }
+    if (!mounted) return;
+    nav.pop(); // 关「正在发送」
+    await Future.delayed(const Duration(milliseconds: 60));
+    if (!mounted) return;
+    nav.pop(); // 关输入面板
+    await Future.delayed(const Duration(milliseconds: 80));
+    if (Get.isRegistered<LivePlayController>()) widget.c.inputController.clear();
+    _toast('发送成功', overlay: overlay);
   }
 
-  void _toast(String msg) {
-    final overlay = Overlay.of(context, rootOverlay: true); late OverlayEntry entry;
-    entry = OverlayEntry(builder: (_) => Center(child: Material(type: MaterialType.transparency, child: Container(padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12), decoration: BoxDecoration(color: const Color(0xE6262626), borderRadius: BorderRadius.circular(999)), child: Text(msg, style: const TextStyle(color: Colors.white, fontSize: 14))))));
-    overlay.insert(entry); Future.delayed(const Duration(milliseconds: 1200), () => entry.remove());
+  void _toast(String msg, {OverlayState? overlay}) {
+    final ov = overlay ?? (mounted ? Overlay.maybeOf(context, rootOverlay: true) : null);
+    if (ov == null) return;
+    late OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (_) => IgnorePointer(
+        child: Center(
+          child: Material(
+            type: MaterialType.transparency,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              decoration: BoxDecoration(color: const Color(0xE6262626), borderRadius: BorderRadius.circular(999)),
+              child: Text(msg, style: const TextStyle(color: Colors.white, fontSize: 14)),
+            ),
+          ),
+        ),
+      ),
+    );
+    ov.insert(entry);
+    Future.delayed(const Duration(milliseconds: 1200), () {
+      try { entry.remove(); } catch (_) {}
+    });
   }
 
   @override
@@ -654,10 +689,14 @@ class _DanmakuListState extends State<_DanmakuList> {
   Color _contentColor(int rgb) { final c = Color(rgb); final l = (0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue) / 255; return l > 0.62 ? const Color(0xFF3C4248) : c; }
   LiquidGlassSettings _menuGlass() => LiquidGlassSettings(glassColor: const Color(0xE61C1C1E), thickness: 24, blur: 14, lightIntensity: 0.25, saturation: 1.1, refractiveIndex: 1.1, specularSharpness: GlassSpecularSharpness.medium, shadowElevation: 3.0);
 
+  // ★ 退房根治：onPressed 只登记意图（零同步状态变更），
+  //   副作用统一延到菜单 route 彻底关闭后执行，避免打断库的 pop 流程。
   void _showDanmakuMenu(DanmakuMessage m, Offset pos) {
     widget.menuOpen.value = true;
     final content = m.isGift ? '${m.nickname} 送 ${m.giftName} x${m.giftCount}' : m.content;
     final targetRect = Rect.fromCenter(center: pos, width: 1, height: 1);
+    VoidCallback? pending;
+
     showGlassContextMenu<void>(
       context: context,
       targetRect: targetRect,
@@ -669,28 +708,90 @@ class _DanmakuListState extends State<_DanmakuList> {
         child: SelectableText.rich(
           TextSpan(children: buildEmoteSpans(content, fontSize: 14, textColor: kText)),
           style: const TextStyle(color: kText, fontSize: 14, height: 1.5),
+          magnifierConfiguration: GlassTextMagnifier.adaptiveConfiguration, // ★ iOS27 玻璃放大镜
           toolbarOptions: const ToolbarOptions(copy: true, selectAll: true),
         ),
       ),
       actions: [
-        GlassContextMenuAction(child: const Text('复制整条'), icon: const Icon(Icons.copy), onPressed: () {
-          Clipboard.setData(ClipboardData(text: content));
-          Future.microtask(() => Get.snackbar('提示', '已复制', snackPosition: SnackPosition.BOTTOM));
-        }),
-        if (!m.isGift) GlassContextMenuAction(child: const Text('+1 复读'), icon: const Icon(Icons.send, color: Color(0xFFFF8800)), onPressed: () => widget.c.sendDanmaku(m.content)),
-        GlassContextMenuAction(child: const Text('引用到输入框'), icon: const Icon(Icons.format_quote), onPressed: () {
-          widget.c.inputController.text = m.content;
-          Future.microtask(() => Get.snackbar('引用', '已填入', snackPosition: SnackPosition.BOTTOM));
-        }),
-        GlassContextMenuAction(child: const Text('查看用户信息'), icon: const Icon(Icons.person, color: Color(0xFF00B8D4)), onPressed: () => _showUserInfo(m)),
-        GlassContextMenuAction(child: const Text('屏蔽该弹幕'), icon: const Icon(Icons.block), isDestructive: true, onPressed: () {
-          Future.microtask(() => Get.snackbar('屏蔽', '已本地屏蔽 ${m.nickname}', snackPosition: SnackPosition.BOTTOM));
-        }),
+        GlassContextMenuAction(
+          child: const Text('复制整条'),
+          icon: const Icon(Icons.copy),
+          onPressed: () {
+            pending = () {
+              Clipboard.setData(ClipboardData(text: content));
+              _toast('已复制到剪贴板');
+            };
+          },
+        ),
+        if (!m.isGift)
+          GlassContextMenuAction(
+            child: const Text('+1 复读'),
+            icon: const Icon(Icons.send, color: Color(0xFFFF8800)),
+            onPressed: () {
+              pending = () => widget.c.sendDanmaku(m.content);
+            },
+          ),
+        GlassContextMenuAction(
+          child: const Text('引用到输入框'),
+          icon: const Icon(Icons.format_quote),
+          onPressed: () {
+            pending = () {
+              widget.c.inputController.text = m.content; // ★ 延迟赋值，不在 pop 期间 rebuild
+              _toast('已填入输入框');
+            };
+          },
+        ),
+        GlassContextMenuAction(
+          child: const Text('查看用户信息'),
+          icon: const Icon(Icons.person, color: Color(0xFF00B8D4)),
+          onPressed: () {
+            pending = () => _showUserInfo(m);
+          },
+        ),
+        GlassContextMenuAction(
+          child: const Text('屏蔽该弹幕'),
+          icon: const Icon(Icons.block),
+          isDestructive: true,
+          onPressed: () {
+            pending = () => _toast('已本地屏蔽 ${m.nickname}');
+          },
+        ),
       ],
     ).whenComplete(() {
-      Future.delayed(const Duration(milliseconds: 450), () {
-        if (mounted) widget.menuOpen.value = false;
+      // ★ 菜单已彻底关闭，隔一小段再执行副作用；再锁 600ms 吸收 stray pop
+      Future.delayed(const Duration(milliseconds: 80), () {
+        if (mounted) pending?.call();
+        Future.delayed(const Duration(milliseconds: 600), () {
+          if (mounted) widget.menuOpen.value = false;
+        });
       });
+    });
+  }
+
+  // ★ 纯 Overlay 提示：不经 GetX 路由系统，彻底排除与路由栈的交互
+  void _toast(String msg) {
+    if (!mounted) return;
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
+    late OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (_) => IgnorePointer(
+        child: Align(
+          alignment: const Alignment(0, 0.85),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+              decoration: BoxDecoration(color: const Color(0xE6262626), borderRadius: BorderRadius.circular(999)),
+              child: Text(msg, style: const TextStyle(color: Colors.white, fontSize: 13)),
+            ),
+          ),
+        ),
+      ),
+    );
+    overlay.insert(entry);
+    Future.delayed(const Duration(milliseconds: 1200), () {
+      try { entry.remove(); } catch (_) {}
     });
   }
 
@@ -811,6 +912,17 @@ class _UserInfoCardState extends State<_UserInfoCard> {
     }
   }
 
+  // ★ 先关卡片，再延迟写输入框：同类「pop 期间同步改状态」隐患一并排掉
+  void _greet() {
+    final nick = widget.m.nickname;
+    Navigator.of(context).pop();
+    Future.delayed(const Duration(milliseconds: 90), () {
+      if (!Get.isRegistered<LivePlayController>()) return;
+      widget.c.inputController.text = '@$nick ';
+      Get.snackbar('打招呼', '已填入 @$nick', snackPosition: SnackPosition.BOTTOM);
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final m = widget.m; final fc = _fansColorLocal(m.fansLevel);
@@ -822,7 +934,7 @@ class _UserInfoCardState extends State<_UserInfoCard> {
       Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [_chipLocal('UID: ${m.uid > 0 ? m.uid : '未知'}', const Color(0xFF8A9099)), if (m.fansName.isNotEmpty) _chipLocal('${m.fansLevel} ${m.fansName}', fc), if (m.managerType > 0) _chipLocal('房管', const Color(0xFFE5484D))]),
       const SizedBox(height: 18),
       Row(mainAxisSize: MainAxisSize.min, children: [
-        GlassButton.custom(onTap: () { widget.c.inputController.text = '@${m.nickname} '; Navigator.of(context).pop(); Get.snackbar('打招呼', '已填入 @${m.nickname}', snackPosition: SnackPosition.BOTTOM); }, height: 40, shape: const LiquidRoundedRectangle(borderRadius: 20), quality: GlassQuality.standard, settings: LiquidGlassSettings(glassColor: const Color(0x66FF8800), thickness: 18, blur: 2, bodyMode: GlassBodyMode.clear), child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16), child: Text('打招呼', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)))),
+        GlassButton.custom(onTap: _greet, height: 40, shape: const LiquidRoundedRectangle(borderRadius: 20), quality: GlassQuality.standard, settings: LiquidGlassSettings(glassColor: const Color(0x66FF8800), thickness: 18, blur: 2, bodyMode: GlassBodyMode.clear), child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16), child: Text('打招呼', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)))),
         const SizedBox(width: 10),
         GlassButton.custom(onTap: () => Navigator.of(context).pop(), height: 40, shape: const LiquidRoundedRectangle(borderRadius: 20), quality: GlassQuality.standard, settings: LiquidGlassSettings(glassColor: const Color(0x33FFFFFF), thickness: 18, blur: 2), child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16), child: Text('关闭', style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w700)))),
       ]),
