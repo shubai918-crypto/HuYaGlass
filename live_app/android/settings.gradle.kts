@@ -10,6 +10,12 @@ pluginManagement {
     includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
 
     repositories {
+        // ★ 镜像优先，绕开 Maven Central / Plugin Portal 的 429 限流
+        maven(url = "https://maven.aliyun.com/repository/gradle-plugin")
+        maven(url = "https://maven.aliyun.com/repository/google")
+        maven(url = "https://maven.aliyun.com/repository/public")
+        maven(url = "https://repo.huaweicloud.com/repository/maven/")
+        // 官方源兜底
         google()
         mavenCentral()
         gradlePluginPortal()
@@ -18,7 +24,6 @@ pluginManagement {
 
 plugins {
     id("dev.flutter.flutter-plugin-loader") version "1.0.0"
-    // 与 Flutter 3.50.0 官方模板一致（升级 Flutter 后必须同步这三个版本）
     id("com.android.application") version "9.3.1" apply false
     id("org.jetbrains.kotlin.android") version "2.4.20" apply false
 }
