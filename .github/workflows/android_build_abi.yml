@@ -6,27 +6,118 @@ on:
     paths:
       - 'live_core/**'
       - 'live_app/**'
+      - '.github/workflows/**'
   workflow_dispatch:
+
+# 同分支重复推送时取消旧任务，减少并发下载触发 Maven 限流
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # ★ 网络韧性：拉长超时 + 仓库级自动重试退避（直接对治 HTTP 429）
+  GRADLE_OPTS: >-
+    -Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g
+    -Dorg.gradle.internal.http.connectionTimeout=120000
+    -Dorg.gradle.internal.http.socketTimeout=120000
+    -Dorg.gradle.internal.repository.max.tentatives=5
+    -Dorg.gradle.internal.repository.initial.backoff=1000
 
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+
     steps:
       - uses: actions/checkout@v5
 
+      # ★ JDK 21：Gradle 9.5 + AGP 9.3.1 的稳妥基线
       - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: "zulu"
-          java-version: "17"
+          java-version: "21"
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.50.0"
           channel: 'stable'
+          cache: true
 
-      # 1. 使用专用 Action 还原签名文件
+      # ★ 缓存 Gradle 依赖：第二次起几乎零下载 = 不再撞 429，顺带大幅提速
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/init.d
+          key: gradle-${{ runner.os }}-${{ hashFiles('live_app/android/**/*.gradle.kts', 'live_app/android/**/gradle-wrapper.properties', 'live_app/pubspec.lock') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      # ★ 镜像 init 脚本：插到所有仓库列表最前（含 Flutter 的 :gradle included build）
+      - name: Install Gradle mirror init script
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/ci-mirrors.gradle.kts <<'EOF'
+          // CI 抗限流：镜像优先，官方源兜底
+          val mirrorUrls = listOf(
+              "https://maven.aliyun.com/repository/public",
+              "https://maven.aliyun.com/repository/google",
+              "https://maven.aliyun.com/repository/gradle-plugin",
+              "https://repo.huaweicloud.com/repository/maven/",
+          )
+
+          fun RepositoryHandler.injectMirrors() {
+              val existing = toList()
+              clear()
+              mirrorUrls.forEach { u -> maven { url = java.net.URI.create(u) } }
+              existing.forEach { add(it) }
+          }
+
+          beforeSettings {
+              pluginManagement.repositories.injectMirrors()
+              @Suppress("UnstableApiUsage")
+              dependencyResolutionManagement.repositories.injectMirrors()
+          }
+
+          allprojects {
+              buildscript.repositories.injectMirrors()
+              repositories.injectMirrors()
+          }
+          EOF
+          echo "===== init script ====="
+          cat ~/.gradle/init.d/ci-mirrors.gradle.kts
+
+      # ★ 自愈：从同版本 Flutter 官方模板取 Gradle / AGP / Kotlin 三件套
+      #   杜绝「升了 Flutter 忘了 AGP」导致的 NoSuchMethodError
+      - name: Sync Gradle triple from Flutter template
+        run: |
+          flutter --version
+          flutter create --platforms android --project-name probe /tmp/probe
+
+          cp /tmp/probe/android/gradle/wrapper/gradle-wrapper.properties \
+             live_app/android/gradle/wrapper/gradle-wrapper.properties
+
+          AGP=$(grep -oP 'id\("com\.android\.application"\) version "\K[^"]+' /tmp/probe/android/settings.gradle.kts)
+          KOTLIN=$(grep -oP 'id\("org\.jetbrains\.kotlin\.android"\) version "\K[^"]+' /tmp/probe/android/settings.gradle.kts)
+          echo "Template AGP=$AGP  Kotlin=$KOTLIN"
+
+          if [ -n "$AGP" ]; then
+            sed -i -E "s|(id\(\"com.android.application\"\) version \")[^\"]+|\1$AGP|" live_app/android/settings.gradle.kts
+          fi
+          if [ -n "$KOTLIN" ]; then
+            sed -i -E "s|(id\(\"org.jetbrains.kotlin.android\"\) version \")[^\"]+|\1$KOTLIN|" live_app/android/settings.gradle.kts
+          fi
+
+          echo "===== settings.gradle.kts ====="
+          cat live_app/android/settings.gradle.kts
+          echo "===== gradle-wrapper.properties ====="
+          cat live_app/android/gradle/wrapper/gradle-wrapper.properties
+
+      # 1. 还原签名文件
       - name: Restore Keystore
         id: keystore_file
         uses: timheuer/base64-to-file@v2
@@ -53,19 +144,29 @@ jobs:
           rm -rf .dart_tool
           flutter pub get
 
-      
-          
-      # 4. 构建 APK（按 ABI 拆分）★ 修复缩进 + 跳过依赖校验
+      # 4. 构建 APK（按 ABI 拆分）★ 三次退避重试，兜底偶发网络抖动
       - name: Build APK
         run: |
           cd live_app
-          flutter build apk --release --split-per-abi --android-skip-build-dependency-validation
+          for i in 1 2 3; do
+            echo "::group::Build attempt $i"
+            if flutter build apk --release --split-per-abi --android-skip-build-dependency-validation; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            echo "::warning::Attempt $i failed (likely network/429), backing off..."
+            sleep $((i * 45))
+          done
+          echo "::error::Build failed after 3 attempts"
+          exit 1
 
       # 5. 上传产物
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
           name: LiveApp-Android-Build
+          if-no-files-found: error
           path: |
             live_app/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
             live_app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
