@@ -1,12 +1,13 @@
 allprojects {
     repositories {
-        google()
-        mavenCentral()
+        // ★ 强制使用阿里云镜像，彻底移除 mavenCentral() 和 google()
+        maven { url = uri("https://maven.aliyun.com/repository/google") }
+        maven { url = uri("https://maven.aliyun.com/repository/central") }
+        maven { url = uri("https://maven.aliyun.com/repository/public") }
     }
 }
 
-val newBuildDir: Directory =
-    rootProject.layout.buildDirectory.dir("../../build").get()
+val newBuildDir: Directory = rootProject.layout.buildDirectory.dir("../../build").get()
 rootProject.layout.buildDirectory.value(newBuildDir)
 
 subprojects {
