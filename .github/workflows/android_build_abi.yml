@@ -9,13 +9,11 @@ on:
       - '.github/workflows/**'
   workflow_dispatch:
 
-# 同分支重复推送时取消旧任务，减少并发下载触发 Maven 限流
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  # ★ 网络韧性：拉长超时 + 仓库级自动重试退避（直接对治 HTTP 429）
   GRADLE_OPTS: >-
     -Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g
     -Dorg.gradle.internal.http.connectionTimeout=120000
@@ -31,7 +29,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # ★ JDK 21：Gradle 9.5 + AGP 9.3.1 的稳妥基线
       - name: Setup Java
         uses: actions/setup-java@v5
         with:
@@ -45,24 +42,21 @@ jobs:
           channel: 'stable'
           cache: true
 
-      # ★ 缓存 Gradle 依赖：第二次起几乎零下载 = 不再撞 429，顺带大幅提速
       - name: Cache Gradle
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-            ~/.gradle/init.d
           key: gradle-${{ runner.os }}-${{ hashFiles('live_app/android/**/*.gradle.kts', 'live_app/android/**/gradle-wrapper.properties', 'live_app/pubspec.lock') }}
           restore-keys: |
             gradle-${{ runner.os }}-
 
-      # ★ 镜像 init 脚本：插到所有仓库列表最前（含 Flutter 的 :gradle included build）
+      # ★ 镜像注入加 try/catch：注入失败也不会拖垮构建
       - name: Install Gradle mirror init script
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/ci-mirrors.gradle.kts <<'EOF'
-          // CI 抗限流：镜像优先，官方源兜底
           val mirrorUrls = listOf(
               "https://maven.aliyun.com/repository/public",
               "https://maven.aliyun.com/repository/google",
@@ -70,29 +64,29 @@ jobs:
               "https://repo.huaweicloud.com/repository/maven/",
           )
 
-          fun RepositoryHandler.injectMirrors() {
-              val existing = toList()
-              clear()
-              mirrorUrls.forEach { u -> maven { url = java.net.URI.create(u) } }
-              existing.forEach { add(it) }
+          fun RepositoryHandler.prependMirrors() {
+              try {
+                  val old = toList()
+                  clear()
+                  mirrorUrls.forEach { u -> maven { url = java.net.URI.create(u) } }
+                  old.forEach { add(it) }
+              } catch (t: Throwable) {
+                  println("[ci-mirrors] inject skipped: ${t.message}")
+              }
           }
 
           beforeSettings {
-              pluginManagement.repositories.injectMirrors()
+              pluginManagement.repositories.prependMirrors()
               @Suppress("UnstableApiUsage")
-              dependencyResolutionManagement.repositories.injectMirrors()
+              dependencyResolutionManagement.repositories.prependMirrors()
           }
 
           allprojects {
-              buildscript.repositories.injectMirrors()
-              repositories.injectMirrors()
+              buildscript.repositories.prependMirrors()
+              repositories.prependMirrors()
           }
           EOF
-          echo "===== init script ====="
-          cat ~/.gradle/init.d/ci-mirrors.gradle.kts
 
-      # ★ 自愈：从同版本 Flutter 官方模板取 Gradle / AGP / Kotlin 三件套
-      #   杜绝「升了 Flutter 忘了 AGP」导致的 NoSuchMethodError
       - name: Sync Gradle triple from Flutter template
         run: |
           flutter --version
@@ -112,12 +106,19 @@ jobs:
             sed -i -E "s|(id\(\"org.jetbrains.kotlin.android\"\) version \")[^\"]+|\1$KOTLIN|" live_app/android/settings.gradle.kts
           fi
 
-          echo "===== settings.gradle.kts ====="
-          cat live_app/android/settings.gradle.kts
-          echo "===== gradle-wrapper.properties ====="
-          cat live_app/android/gradle/wrapper/gradle-wrapper.properties
+          # ★ 强制 Gradle 输出完整堆栈
+          printf '\norg.gradle.logging.stacktrace=all\norg.gradle.warning.mode=all\n' >> live_app/android/gradle.properties
 
-      # 1. 还原签名文件
+      # ★ 预检：把所有关键配置摊开，配置类问题一眼可见
+      - name: Preflight config dump
+        run: |
+          java -version 2>&1 | head -3
+          echo "===== settings.gradle.kts ====="; cat live_app/android/settings.gradle.kts
+          echo "===== gradle-wrapper.properties ====="; cat live_app/android/gradle/wrapper/gradle-wrapper.properties
+          echo "===== gradle.properties ====="; cat live_app/android/gradle.properties
+          echo "===== app/build.gradle.kts ====="; cat live_app/android/app/build.gradle.kts
+          echo "===== init.d ====="; cat ~/.gradle/init.d/*.kts
+
       - name: Restore Keystore
         id: keystore_file
         uses: timheuer/base64-to-file@v2
@@ -125,7 +126,6 @@ jobs:
           fileName: 'my-release-key.jks'
           encodedString: ${{ secrets.ANDROID_KEYSTORE }}
 
-      # 2. 生成 key.properties
       - name: Create key.properties
         run: |
           cd live_app/android
@@ -134,35 +134,69 @@ jobs:
           echo "keyPassword=123456" >> key.properties
           echo "keyAlias=mykey" >> key.properties
 
-      # 3. 清理并获取依赖
       - name: Clean and Restore packages
         run: |
           cd live_app
           flutter clean
-          rm -f .flutter-plugins
-          rm -f .flutter-plugins-dependencies
+          rm -f .flutter-plugins .flutter-plugins-dependencies
           rm -rf .dart_tool
           flutter pub get
 
-      # 4. 构建 APK（按 ABI 拆分）★ 三次退避重试，兜底偶发网络抖动
-      - name: Build APK
+      # ★ 第一次构建：日志落盘，不折叠、不吞错
+      - name: Build APK (attempt 1)
+        id: b1
+        continue-on-error: true
         run: |
           cd live_app
-          for i in 1 2 3; do
-            echo "::group::Build attempt $i"
-            if flutter build apk --release --split-per-abi --android-skip-build-dependency-validation; then
-              echo "::endgroup::"
-              exit 0
-            fi
-            echo "::endgroup::"
-            echo "::warning::Attempt $i failed (likely network/429), backing off..."
-            sleep $((i * 45))
-          done
-          echo "::error::Build failed after 3 attempts"
+          set -o pipefail
+          flutter build apk --release --split-per-abi --android-skip-build-dependency-validation 2>&1 | tee ../build-log.txt
+
+      # ★ 失败立刻把真实报错打在分组外
+      - name: Surface real error (attempt 1)
+        if: steps.b1.outcome == 'failure'
+        run: |
+          echo "################ LAST 150 LINES ################"
+          tail -n 150 build-log.txt
+          echo "################ MATCHED LINES ################"
+          grep -n -iE "error|exception|could not|failure|429|NoSuchMethod|Unresolved|not found|Unsupported" build-log.txt | tail -n 60 || true
+
+      # ★ 第二次：退避 30s 后 verbose，拿 Gradle 堆栈
+      - name: Build APK (attempt 2, verbose)
+        id: b2
+        if: steps.b1.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          sleep 30
+          cd live_app
+          set -o pipefail
+          flutter build apk --release --split-per-abi --android-skip-build-dependency-validation --verbose 2>&1 | tee ../build-verbose.txt
+
+      - name: Surface real error (attempt 2)
+        if: steps.b1.outcome == 'failure' && steps.b2.outcome == 'failure'
+        run: |
+          echo "################ VERBOSE LAST 250 LINES ################"
+          tail -n 250 build-verbose.txt || true
+          echo "################ WHAT WENT WRONG ################"
+          grep -n -A 25 "What went wrong" build-verbose.txt | tail -n 120 || true
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-logs
+          if-no-files-found: warn
+          path: |
+            build-log.txt
+            build-verbose.txt
+
+      - name: Fail if build did not succeed
+        if: steps.b1.outcome == 'failure' && steps.b2.outcome != 'success'
+        run: |
+          echo "::error::Build failed. See 'Surface real error' steps above or the build-logs artifact."
           exit 1
 
-      # 5. 上传产物
       - name: Upload APK
+        if: steps.b1.outcome == 'success' || steps.b2.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
           name: LiveApp-Android-Build
