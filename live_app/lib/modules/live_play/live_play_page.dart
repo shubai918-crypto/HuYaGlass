@@ -95,6 +95,7 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     return ValueListenableBuilder<bool>(
       valueListenable: _menuOpenNotifier,
       builder: (context, isMenuOpen, _) {
+        // 兜底：菜单开着时挡住系统返回手势（由 onOpened/onDismissed 精确驱动）
         return PopScope(
           canPop: !isMenuOpen,
           child: Scaffold(
@@ -314,7 +315,7 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     ]);
   }
 
-  // ★ iOS26 clear 折射胶囊 + sizeAdaptive 光学：低白纱/厚 rim/菲涅尔亮边/锐高光/色散
+  // ★ iOS26 clear 折射胶囊 + sizeAdaptive 光学
   LiquidGlassSettings _barGlass() => LiquidGlassSettings(
         glassColor: const Color(0x1AFFFFFF),
         bodyMode: GlassBodyMode.clear,
@@ -359,8 +360,7 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
         GestureDetector(onTap: () => Navigator.of(context).pop(), child: const Icon(Icons.close, color: Color(0xFFA6ADB5), size: 18)),
       ]),
       const SizedBox(height: 12),
-      // ★ 不再用 Opacity 包 premium 玻璃（1.25.3 修的正是这个错位/裁切场景）
-      //   禁用态交给 GlassButton.enabled，由玻璃内部调暗
+      // ★ 不用 Opacity 包 premium 玻璃（1.25.3 修的正是这个错位/裁切场景）
       Obx(() => Wrap(spacing: 10, runSpacing: 10, children: [
             for (final q in c.qualities)
               _chip(
@@ -378,7 +378,6 @@ class _LivePlayPageState extends State<LivePlayPage> with SingleTickerProviderSt
     ]);
   }
 
-  // ★ 纯圆弧胶囊 + isChecked 单选语义 + enabled 原生禁用态
   Widget _chip(String label, bool selected, Color tint, VoidCallback onTap, {bool enabled = true}) {
     return GlassButton.custom(
       onTap: onTap,
@@ -504,21 +503,20 @@ class _DanmakuComposeBodyState extends State<_DanmakuComposeBody> {
     tc.text = text.replaceRange(start, end, ''); tc.selection = TextSelection.collapsed(offset: start); setState(() {});
   }
 
-  // ★ 关完所有路由再清空输入框：避免 pop 期间同步通知底栏 rebuild
   Future<void> _sendFlow() async {
     final t = widget.c.inputController.text.trim();
     if (t.isEmpty || _sending) return;
     setState(() => _sending = true);
     _fn.unfocus();
     final nav = Navigator.of(context);
-    final overlay = Overlay.maybeOf(context, rootOverlay: true); // ★ 提前抓住 overlay，pop 后仍可用
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
     showDialog(context: context, barrierDismissible: false, builder: (_) => const _SendingCard());
     try { widget.c.sendDanmaku(t); await Future.delayed(const Duration(milliseconds: 400)); } catch (_) {}
     if (!mounted) return;
-    nav.pop(); // 关「正在发送」
+    nav.pop();
     await Future.delayed(const Duration(milliseconds: 60));
     if (!mounted) return;
-    nav.pop(); // 关输入面板
+    nav.pop();
     await Future.delayed(const Duration(milliseconds: 80));
     if (Get.isRegistered<LivePlayController>()) widget.c.inputController.clear();
     _toast('发送成功', overlay: overlay);
@@ -543,9 +541,7 @@ class _DanmakuComposeBodyState extends State<_DanmakuComposeBody> {
       ),
     );
     ov.insert(entry);
-    Future.delayed(const Duration(milliseconds: 1200), () {
-      try { entry.remove(); } catch (_) {}
-    });
+    Future.delayed(const Duration(milliseconds: 1200), () { try { entry.remove(); } catch (_) {} });
   }
 
   @override
@@ -689,18 +685,18 @@ class _DanmakuListState extends State<_DanmakuList> {
   Color _contentColor(int rgb) { final c = Color(rgb); final l = (0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue) / 255; return l > 0.62 ? const Color(0xFF3C4248) : c; }
   LiquidGlassSettings _menuGlass() => LiquidGlassSettings(glassColor: const Color(0xE61C1C1E), thickness: 24, blur: 14, lightIntensity: 0.25, saturation: 1.1, refractiveIndex: 1.1, specularSharpness: GlassSpecularSharpness.medium, shadowElevation: 3.0);
 
-  // ★ 退房根治：onPressed 只登记意图（零同步状态变更），
-  //   副作用统一延到菜单 route 彻底关闭后执行，避免打断库的 pop 流程。
-  void _showDanmakuMenu(DanmakuMessage m, Offset pos) {
-    widget.menuOpen.value = true;
+  // ★★ 根治：声明式 .glassContextMenu 走 Overlay 引擎，不 push/pop 路由，
+  //     结构上不存在 stray pop，点任何动作都不可能退出直播间。
+  //     视觉与命令式完全一致：lift + row→preview morph + 弹簧 platter + glide-to-select。
+  Widget _withMenu(Widget row, DanmakuMessage m) {
     final content = m.isGift ? '${m.nickname} 送 ${m.giftName} x${m.giftCount}' : m.content;
-    final targetRect = Rect.fromCenter(center: pos, width: 1, height: 1);
-    VoidCallback? pending;
-
-    showGlassContextMenu<void>(
-      context: context,
-      targetRect: targetRect,
+    return row.glassContextMenu(
       quality: GlassQuality.premium,
+      menuWidth: 250,
+      rowBorderRadius: 12,
+      longPressDuration: const Duration(milliseconds: 450),
+      onOpened: () => widget.menuOpen.value = true,
+      onDismissed: () => widget.menuOpen.value = false,
       previewBuilder: (ctx) => Container(
         padding: const EdgeInsets.all(12),
         constraints: const BoxConstraints(maxWidth: 280),
@@ -708,7 +704,6 @@ class _DanmakuListState extends State<_DanmakuList> {
         child: SelectableText.rich(
           TextSpan(children: buildEmoteSpans(content, fontSize: 14, textColor: kText)),
           style: const TextStyle(color: kText, fontSize: 14, height: 1.5),
-          magnifierConfiguration: GlassTextMagnifier.adaptiveConfiguration, // ★ iOS27 玻璃放大镜
           toolbarOptions: const ToolbarOptions(copy: true, selectAll: true),
         ),
       ),
@@ -717,58 +712,45 @@ class _DanmakuListState extends State<_DanmakuList> {
           child: const Text('复制整条'),
           icon: const Icon(Icons.copy),
           onPressed: () {
-            pending = () {
-              Clipboard.setData(ClipboardData(text: content));
-              _toast('已复制到剪贴板');
-            };
+            Clipboard.setData(ClipboardData(text: content));
+            _toast('已复制到剪贴板');
           },
         ),
         if (!m.isGift)
           GlassContextMenuAction(
             child: const Text('+1 复读'),
             icon: const Icon(Icons.send, color: Color(0xFFFF8800)),
-            onPressed: () {
-              pending = () => widget.c.sendDanmaku(m.content);
-            },
+            onPressed: () => Future.microtask(() => widget.c.sendDanmaku(m.content)),
           ),
         GlassContextMenuAction(
           child: const Text('引用到输入框'),
           icon: const Icon(Icons.format_quote),
           onPressed: () {
-            pending = () {
-              widget.c.inputController.text = m.content; // ★ 延迟赋值，不在 pop 期间 rebuild
+            // 让 morph 先跑起来，再改 controller，避免同帧 rebuild 抖动
+            Future.microtask(() {
+              widget.c.inputController.text = m.content;
               _toast('已填入输入框');
-            };
+            });
           },
         ),
         GlassContextMenuAction(
           child: const Text('查看用户信息'),
           icon: const Icon(Icons.person, color: Color(0xFF00B8D4)),
-          onPressed: () {
-            pending = () => _showUserInfo(m);
-          },
+          onPressed: () => Future.delayed(const Duration(milliseconds: 140), () {
+            if (mounted) _showUserInfo(m);
+          }),
         ),
         GlassContextMenuAction(
           child: const Text('屏蔽该弹幕'),
           icon: const Icon(Icons.block),
           isDestructive: true,
-          onPressed: () {
-            pending = () => _toast('已本地屏蔽 ${m.nickname}');
-          },
+          onPressed: () => _toast('已本地屏蔽 ${m.nickname}'),
         ),
       ],
-    ).whenComplete(() {
-      // ★ 菜单已彻底关闭，隔一小段再执行副作用；再锁 600ms 吸收 stray pop
-      Future.delayed(const Duration(milliseconds: 80), () {
-        if (mounted) pending?.call();
-        Future.delayed(const Duration(milliseconds: 600), () {
-          if (mounted) widget.menuOpen.value = false;
-        });
-      });
-    });
+    );
   }
 
-  // ★ 纯 Overlay 提示：不经 GetX 路由系统，彻底排除与路由栈的交互
+  // 纯 Overlay 提示：不经 GetX 路由系统
   void _toast(String msg) {
     if (!mounted) return;
     final overlay = Overlay.maybeOf(context, rootOverlay: true);
@@ -790,9 +772,7 @@ class _DanmakuListState extends State<_DanmakuList> {
       ),
     );
     overlay.insert(entry);
-    Future.delayed(const Duration(milliseconds: 1200), () {
-      try { entry.remove(); } catch (_) {}
-    });
+    Future.delayed(const Duration(milliseconds: 1200), () { try { entry.remove(); } catch (_) {} });
   }
 
   void _showUserInfo(DanmakuMessage m) {
@@ -803,26 +783,28 @@ class _DanmakuListState extends State<_DanmakuList> {
     final fc = _fansColor(m.fansLevel);
     if (m.isGift) {
       final icon = DanmakuMessage.kGiftIcons[m.giftName];
-      return GestureDetector(onLongPressStart: (d) => _showDanmakuMenu(m, d.globalPosition), child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+      final row = Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
         if (m.fansName.isNotEmpty) Container(margin: const EdgeInsets.only(right: 6), padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2), decoration: BoxDecoration(gradient: LinearGradient(colors: [fc.withOpacity(0.18), fc.withOpacity(0.08)]), border: Border.all(color: fc.withOpacity(0.5)), borderRadius: BorderRadius.circular(8)), child: Text('${m.fansLevel} ${m.fansName}', style: TextStyle(color: fc, fontSize: 10, fontWeight: FontWeight.w700))),
         GestureDetector(onTap: () => _showUserInfo(m), child: Text('${m.nickname}: ', style: const TextStyle(color: Color(0xFFFF7A00), fontSize: 14, fontWeight: FontWeight.w600))),
         const Text('送 ', style: TextStyle(color: Color(0xFF576066), fontSize: 14)),
         if (icon != null) Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: Image.network(icon, width: 20, height: 20, errorBuilder: (_, __, ___) => Text(m.giftName, style: const TextStyle(color: Color(0xFF576066), fontSize: 14)))) else Text(m.giftName, style: const TextStyle(color: Color(0xFF576066), fontSize: 14)),
         Text(' ${m.giftCount}', style: const TextStyle(color: Color(0xFF576066), fontSize: 14)),
         if (m.comboCount > 1) Text(' ${m.comboCount}连击', style: const TextStyle(color: Color(0xFF8A9099), fontSize: 12)),
-      ])));
+      ]));
+      return _withMenu(row, m);
     }
     final guard = c.client.guardList.isNotEmpty ? c.client.guardList.firstWhereOrNull((g) => g.nickname == m.nickname) : null;
     final shownBadges = <String>[]; bool mgrShown = false;
     for (final u in m.badgeUrls) { final isMgr = u.contains('fangguan') || u.contains('manager'); if (isMgr) { if (mgrShown) continue; mgrShown = true; } shownBadges.add(u); }
     if (m.managerType > 0 && !mgrShown) shownBadges.add(DanmakuMessage.kBadgeManager);
-    return GestureDetector(onLongPressStart: (d) => _showDanmakuMenu(m, d.globalPosition), child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
+    final row = Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
       if (m.fansName.isNotEmpty) Container(margin: const EdgeInsets.only(right: 6), padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2), decoration: BoxDecoration(gradient: LinearGradient(colors: [fc.withOpacity(0.18), fc.withOpacity(0.08)]), border: Border.all(color: fc.withOpacity(0.5)), borderRadius: BorderRadius.circular(8)), child: Text('${m.fansLevel} ${m.fansName}', style: TextStyle(color: fc, fontSize: 10, fontWeight: FontWeight.w700))),
       if (guard != null && guard.guardIcon.isNotEmpty) Padding(padding: const EdgeInsets.only(right: 4), child: Image.network(guard.guardIcon, width: 18, height: 18, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
       for (final url in shownBadges) Padding(padding: const EdgeInsets.only(right: 4), child: Image.network(url, width: 18, height: 18, errorBuilder: (_, __, ___) => const SizedBox.shrink())),
       GestureDetector(onTap: () => _showUserInfo(m), child: Text('${m.nickname.isEmpty ? "神秘用户" : m.nickname}: ', style: const TextStyle(color: Color(0xFF4A5058), fontSize: 14, fontWeight: FontWeight.w600))),
       Text.rich(TextSpan(children: buildEmoteSpans(m.content, textColor: _contentColor(m.fontColor)))),
-    ])));
+    ]));
+    return _withMenu(row, m);
   }
 
   @override
@@ -912,7 +894,6 @@ class _UserInfoCardState extends State<_UserInfoCard> {
     }
   }
 
-  // ★ 先关卡片，再延迟写输入框：同类「pop 期间同步改状态」隐患一并排掉
   void _greet() {
     final nick = widget.m.nickname;
     Navigator.of(context).pop();
