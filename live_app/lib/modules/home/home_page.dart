@@ -12,7 +12,6 @@ import 'package:live_app/core/user_profile.dart';
 
 import '../live_play/live_play_page.dart';
 import '../search/search_page.dart';
-import '../settings/settings_page.dart';
 import 'follow_page.dart';
 import 'follow_store.dart';
 import 'history_store.dart';
@@ -36,7 +35,6 @@ class NowWatching {
   static final ValueNotifier<NowRoom?> notifier = ValueNotifier(null);
 }
 
-// ★ Cupertino 原生滑动转场：进出不闪黑
 void goLive(String roomId, {String nickname = '', String avatarUrl = ''}) {
   if (roomId.isEmpty) return;
   NowWatching.notifier.value = NowRoom(
@@ -81,8 +79,10 @@ class _HomePageState extends State<HomePage> {
   int _selectedIndex = 0;
   bool _isMinimized = false;
   double _lastScrollOffset = 0;
-  // ★ 程序化玻璃弹出面板控制器
+
   final GlassPopoverController _settingsPop = GlassPopoverController();
+  // 1.30：高刷自适应预算（90/120/144Hz 归一化帧窗口）
+  final ValueNotifier<bool> _highRefresh = ValueNotifier(true);
 
   void _select(int i) => setState(() => _selectedIndex = i);
 
@@ -99,6 +99,13 @@ class _HomePageState extends State<HomePage> {
     if (r != null) HistoryStore.add(r.roomId, r.nickname, r.avatarUrl);
   }
 
+  @override
+  void dispose() {
+    NowWatching.notifier.removeListener(_onNowWatching);
+    ProfilePage.onJumpTab = null;
+    _highRefresh.dispose();
+    super.dispose();
+  }
 
   LiquidGlassSettings _barGlass() => LiquidGlassSettings(
         glassColor: const Color(0xAAF2F2F7),
@@ -145,93 +152,132 @@ class _HomePageState extends State<HomePage> {
         valueListenable: NowWatching.notifier,
         builder: (context, room, _) => Material(
           type: MaterialType.transparency,
-          child: GlassScaffold(
-            contentAwareBrightness: true,
-            statusBarStyle: GlassStatusBarStyle.dark,
-            background: const SizedBox.expand(child: ColoredBox(color: kBg)),
-            appBar: GlassAppBar(
-              title: GlassContainer(
-                shape: const LiquidRoundedSuperellipse(borderRadius: 999),
-                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
-                useOwnLayer: true,
-                quality: GlassQuality.premium,
-                settings: _visibleGlass(),
-                child: const Text('HuyaLive',
-                    style: TextStyle(color: kText, fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: 0.5)),
-              ),
-              actions: [
-                // ★ 齿轮 = GlassPopover 触发器，程序化控制器开合
-                GlassPopover(
-                  controller: _settingsPop,
-                  settings: _visibleGlass(),
-                  quality: GlassQuality.premium,
-                  triggerBuilder: (context, toggle) => GlassIconButton(
-                    icon: const Icon(Icons.settings, color: Color(0xFF1F2329)),
-                    size: 44,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _highRefresh,
+            builder: (context, hiRefresh, __) => GlassAdaptiveScope(
+              adaptToDisplayRefreshRate: hiRefresh,
+              child: GlassScaffold(
+                contentAwareBrightness: true,
+                statusBarStyle: GlassStatusBarStyle.dark,
+                background: const SizedBox.expand(child: ColoredBox(color: kBg)),
+                appBar: GlassAppBar(
+                  surfaceStyle: GlassAppBarSurfaceStyle.transparent,
+                  title: GlassContainer(
+                    shape: const LiquidRoundedSuperellipse(borderRadius: 999),
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
+                    useOwnLayer: true,
+                    quality: GlassQuality.premium,
                     settings: _visibleGlass(),
-                    glowColor: kAccent.withOpacity(0.35),
-                    onPressed: toggle,
+                    child: const Text('HuyaLive',
+                        style: TextStyle(
+                            color: kText,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.5)),
                   ),
-                  contentBuilder: (context, close) => _quickSettingsPanel(), // ★ child → contentBuilder
+                  actions: [
+                    // 1.29：带箭头的玻璃 popover，指向齿轮
+                    GlassPopover(
+                      controller: _settingsPop,
+                      settings: _visibleGlass(),
+                      quality: GlassQuality.premium,
+                      showArrow: true,
+                      arrowEdge: GlassPopoverArrowEdge.top,
+                      triggerBuilder: (context, toggle) => GlassIconButton(
+                        icon: const Icon(Icons.settings, color: Color(0xFF1F2329)),
+                        semanticLabel: '快捷设置',
+                        size: 44,
+                        settings: _visibleGlass(),
+                        glowColor: kAccent.withOpacity(0.35),
+                        onPressed: toggle,
+                      ),
+                      contentBuilder: (context, close) => _quickSettingsPanel(),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            body: Padding(
-              padding: EdgeInsets.only(
-                top: MediaQuery.of(context).padding.top + 60,
-                bottom: 0,
-              ),
-              child: IndexedStack(
-                index: _selectedIndex,
-                children: [
-                  _HomeView(onOpenFollows: () => _select(2)),
-                  SearchPage(
-                    onOpenRoom: (roomId, nickname, avatarUrl) =>
-                        goLive(roomId, nickname: nickname, avatarUrl: avatarUrl),
-                    isFollowed: (roomId) async => FollowStore.contains(roomId),
-                    onToggleFollow: (roomId, follow, nickname, avatar) async {
-                      if (follow) {
-                        await FollowStore.add(FollowItem(roomId: roomId, name: nickname, avatar: avatar));
-                      } else {
-                        await FollowStore.remove(roomId);
-                      }
-                    },
+                body: Padding(
+                  padding: EdgeInsets.only(
+                    top: MediaQuery.of(context).padding.top + 60,
+                    bottom: 0,
                   ),
-                  const FollowPage(),
-                  const ProfilePage(),
-                ],
+                  child: IndexedStack(
+                    index: _selectedIndex,
+                    children: [
+                      _HomeView(onOpenFollows: () => _select(2)),
+                      SearchPage(
+                        onOpenRoom: (roomId, nickname, avatarUrl) =>
+                            goLive(roomId, nickname: nickname, avatarUrl: avatarUrl),
+                        isFollowed: (roomId) async => FollowStore.contains(roomId),
+                        onToggleFollow: (roomId, follow, nickname, avatar) async {
+                          if (follow) {
+                            await FollowStore.add(
+                                FollowItem(roomId: roomId, name: nickname, avatar: avatar));
+                          } else {
+                            await FollowStore.remove(roomId);
+                          }
+                        },
+                      ),
+                      const FollowPage(),
+                      const ProfilePage(),
+                    ],
+                  ),
+                ),
+                bottomBar: GlassTabBar.minimizable(
+                  minimized: _isMinimized,
+                  onMinimizedTabTap: () => setState(() => _isMinimized = false),
+                  bottomAccessory: room != null ? _buildMiniBar(room) : null,
+                  bottomAccessoryHeight: room != null ? 50 : null,
+                  bottomAccessorySpacing: 8,
+                  settings: _barGlass(),
+                  barHeight: 64,
+                  minimizedBarHeight: 52,
+                  horizontalPadding: 16,
+                  verticalPadding: 12,
+                  spacing: 8,
+                  selectedIndex: _selectedIndex,
+                  onTabSelected: _select,
+                  indicatorColor: kAccent.withOpacity(0.14),
+                  selectedIconColor: kAccent,
+                  selectedLabelColor: kAccent,
+                  unselectedIconColor: const Color(0xFF5F6672),
+                  unselectedLabelColor: const Color(0xFF5F6672),
+                  iconSize: 26,
+                  labelFontSize: 10,
+                  iconLabelSpacing: 2,
+                  quality: GlassQuality.premium,
+                  interactionBehavior: GlassInteractionBehavior.full,
+                  // 1.31：per-tab 自动化标识（不播报）
+                  tabs: const [
+                    GlassTab(
+                      icon: Icon(Icons.home_outlined),
+                      activeIcon: Icon(Icons.home),
+                      label: '首页',
+                      semanticLabel: '首页',
+                      semanticsIdentifier: 'tab_home',
+                    ),
+                    GlassTab(
+                      icon: Icon(Icons.search),
+                      label: '搜索',
+                      semanticLabel: '搜索',
+                      semanticsIdentifier: 'tab_search',
+                    ),
+                    GlassTab(
+                      icon: Icon(Icons.subscriptions_outlined),
+                      activeIcon: Icon(Icons.subscriptions),
+                      label: '订阅',
+                      semanticLabel: '订阅',
+                      semanticsIdentifier: 'tab_follow',
+                    ),
+                    GlassTab(
+                      icon: Icon(Icons.person_outline),
+                      activeIcon: Icon(Icons.person),
+                      label: '我的',
+                      semanticLabel: '我的',
+                      semanticsIdentifier: 'tab_profile',
+                    ),
+                  ],
+                ),
               ),
-            ),
-            bottomBar: GlassTabBar.minimizable(
-              minimized: _isMinimized,
-              onMinimizedTabTap: () => setState(() => _isMinimized = false),
-              bottomAccessory: room != null ? _buildMiniBar(room) : null,
-              bottomAccessoryHeight: room != null ? 50 : null,
-              bottomAccessorySpacing: 8,
-              settings: _barGlass(),
-              barHeight: 64,
-              minimizedBarHeight: 52,
-              horizontalPadding: 16,
-              verticalPadding: 12,
-              spacing: 8,
-              selectedIndex: _selectedIndex,
-              onTabSelected: _select,
-              indicatorColor: kAccent.withOpacity(0.14),
-              selectedIconColor: kAccent,
-              selectedLabelColor: kAccent,
-              unselectedIconColor: const Color(0xFF5F6672),
-              unselectedLabelColor: const Color(0xFF5F6672),
-              iconSize: 26,
-              labelFontSize: 10,
-              iconLabelSpacing: 2,
-              quality: GlassQuality.premium,
-              interactionBehavior: GlassInteractionBehavior.full,
-              tabs: const [
-                GlassTab(icon: Icon(Icons.home_outlined), activeIcon: Icon(Icons.home), label: '首页'),
-                GlassTab(icon: Icon(Icons.search), label: '搜索'),
-                GlassTab(icon: Icon(Icons.subscriptions_outlined), activeIcon: Icon(Icons.subscriptions), label: '订阅'),
-                GlassTab(icon: Icon(Icons.person_outline), activeIcon: Icon(Icons.person), label: '我的'),
-              ],
             ),
           ),
         ),
@@ -239,33 +285,70 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  // ★ 玻璃弹出面板内容：调试 + 省电玻璃 双开关
   Widget _quickSettingsPanel() {
     return Padding(
-      padding: const EdgeInsets.all(14),
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        _popSwitchRow(Icons.bug_report_outlined, const Color(0xFF3E9E4C), '调试模式',
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.tune, size: 15, color: kAccent),
+          const SizedBox(width: 6),
+          const Text('快捷设置',
+              style: TextStyle(color: kText, fontSize: 13, fontWeight: FontWeight.w800)),
+          const Spacer(),
+          ValueListenableBuilder<bool>(
+            valueListenable: _highRefresh,
+            builder: (_, hi, __) => Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: (hi ? const Color(0xFF3E9E4C) : kSub).withOpacity(0.12),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(hi ? '高刷自适应' : '标准 60Hz',
+                  style: TextStyle(
+                      color: hi ? const Color(0xFF3E9E4C) : kSub,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700)),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 10),
+        _popRxRow(Icons.bug_report_outlined, const Color(0xFF3E9E4C), '调试模式',
             AppSettings.to.debugEnabled, AppSettings.to.setDebug),
-        const SizedBox(height: 12),
-        _popSwitchRow(Icons.battery_saver, const Color(0xFFFFB25E), '省电玻璃',
+        const SizedBox(height: 10),
+        _popRxRow(Icons.battery_saver, const Color(0xFFFFB25E), '省电玻璃',
             UiPrefs.to.minimalGlass, UiPrefs.to.setMinimal),
+        const SizedBox(height: 10),
+        ValueListenableBuilder<bool>(
+          valueListenable: _highRefresh,
+          builder: (_, hi, __) => _popValueRow(
+            Icons.speed,
+            const Color(0xFF4CB7FF),
+            '高刷自适应',
+            hi,
+            (v) => _highRefresh.value = v,
+          ),
+        ),
       ]),
     );
   }
 
-  Widget _popSwitchRow(IconData icon, Color color, String label, RxBool rx, ValueChanged<bool> onChanged) {
-    return Obx(() => Row(children: [
-          Icon(icon, color: color, size: 20),
-          const SizedBox(width: 10),
-          Expanded(child: Text(label, style: const TextStyle(color: kText, fontSize: 14))),
-          GlassSwitch(
-            value: rx.value,
-            onChanged: onChanged,
-            activeColor: kAccent,
-            useOwnLayer: true,
-            quality: GlassQuality.premium,
-          ),
-        ]));
+  Widget _popRxRow(IconData icon, Color color, String label, RxBool rx, ValueChanged<bool> onChanged) {
+    return Obx(() => _popValueRow(icon, color, label, rx.value, onChanged));
+  }
+
+  Widget _popValueRow(IconData icon, Color color, String label, bool value, ValueChanged<bool> onChanged) {
+    return Row(children: [
+      Icon(icon, color: color, size: 19),
+      const SizedBox(width: 10),
+      Expanded(child: Text(label, style: const TextStyle(color: kText, fontSize: 13.5))),
+      GlassSwitch(
+        value: value,
+        onChanged: onChanged,
+        activeColor: kAccent,
+        useOwnLayer: true,
+        quality: GlassQuality.premium,
+      ),
+    ]);
   }
 
   Widget _buildMiniBar(NowRoom room) {
@@ -301,18 +384,21 @@ class _HomePageState extends State<HomePage> {
                       maxLines: 1, overflow: TextOverflow.ellipsis,
                       style: const TextStyle(color: kText, fontSize: 13, fontWeight: FontWeight.w700)),
                   if (!inline)
-                    const Text('正在播放 · 虎牙直播', maxLines: 1, style: TextStyle(color: kSub, fontSize: 10)),
+                    const Text('正在播放 · 虎牙直播',
+                        maxLines: 1, style: TextStyle(color: kSub, fontSize: 10)),
                 ],
               ),
             ),
             GlassIconButton(
               icon: const Icon(Icons.play_arrow, color: kAccent),
+              semanticLabel: '继续观看',
               size: inline ? 30 : 34,
               onPressed: () => goLive(room.roomId, nickname: room.nickname, avatarUrl: room.avatarUrl),
             ),
             const SizedBox(width: 4),
             GlassIconButton(
               icon: const Icon(Icons.close, color: Color(0xFF8A9099)),
+              semanticLabel: '关闭迷你条',
               size: inline ? 26 : 30,
               onPressed: () => NowWatching.notifier.value = null,
             ),
@@ -367,7 +453,8 @@ class _HomeViewState extends State<_HomeView> {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
       final req = await client
-          .getUrl(Uri.parse('https://www.huya.com/cache.php?m=LiveList&do=getLiveListByPage&tagAll=0&page=$page'))
+          .getUrl(Uri.parse(
+              'https://www.huya.com/cache.php?m=LiveList&do=getLiveListByPage&tagAll=0&page=$page'))
           .timeout(const Duration(seconds: 7));
       req.headers.set('User-Agent',
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36');
@@ -388,7 +475,6 @@ class _HomeViewState extends State<_HomeView> {
           return '';
         }
 
-        // ★ 解析器 profileRoom API 只认数字房间号 → profileRoom 优先，别名/uid 兜底
         final profileRoom = pickStr(['profileRoom']);
         final host = pickStr(['privateHost', 'sPrivateHost']);
         final uid = pickStr(['uid', 'lUid', 'sUid']);
@@ -493,10 +579,9 @@ class _HomeViewState extends State<_HomeView> {
       _followed.add(it.roomId);
       Get.snackbar('已订阅', it.nick, snackPosition: SnackPosition.BOTTOM);
     }
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
-  // ★ 长按工具栏：左圆钮关闭 + 中间玻璃胶囊(带标签) + 右圆钮进入
   void _showRoomBar(_RecItem it) {
     final followed = _followed.contains(it.roomId);
     showDialog(
@@ -529,7 +614,8 @@ class _HomeViewState extends State<_HomeView> {
                       nav.pop();
                       Get.snackbar('提示', '房间链接已复制', snackPosition: SnackPosition.BOTTOM);
                     }),
-                    _barAction(followed ? Icons.favorite : Icons.favorite_border, followed ? '取关' : '订阅', () {
+                    _barAction(followed ? Icons.favorite : Icons.favorite_border,
+                        followed ? '取关' : '订阅', () {
                       nav.pop();
                       _toggleFollow(it);
                     }),
@@ -540,7 +626,10 @@ class _HomeViewState extends State<_HomeView> {
                   ],
                 ),
                 const SizedBox(width: 10),
-                _circleBtn(Icons.check, true, () { nav.pop(); goLive(it.roomId, nickname: it.nick, avatarUrl: it.avatar); }),
+                _circleBtn(Icons.check, true, () {
+                  nav.pop();
+                  goLive(it.roomId, nickname: it.nick, avatarUrl: it.avatar);
+                }),
               ]),
             ),
           ),
@@ -572,7 +661,9 @@ class _HomeViewState extends State<_HomeView> {
         icon: Column(mainAxisSize: MainAxisSize.min, children: [
           Icon(icon, color: const Color(0xFF1F2329), size: 20),
           const SizedBox(height: 3),
-          Text(label, style: const TextStyle(color: Color(0xFF1F2329), fontSize: 11, fontWeight: FontWeight.w600)),
+          Text(label,
+              style: const TextStyle(
+                  color: Color(0xFF1F2329), fontSize: 11, fontWeight: FontWeight.w600)),
         ]),
       );
 
@@ -588,7 +679,6 @@ class _HomeViewState extends State<_HomeView> {
       child: RefreshIndicator(
         color: kAccent,
         onRefresh: _loadFirst,
-        // ★ iOS26 滚动边缘渐隐
         child: GlassScrollEdgeEffect(
           style: GlassScrollEdgeStyle.soft,
           child: ListView(
@@ -631,7 +721,7 @@ class _HomeViewState extends State<_HomeView> {
         GlassButton.custom(
           onTap: () => _openEnterRoom(context),
           height: 38,
-          shape: const LiquidRoundedRectangle(borderRadius: 19),
+          shape: const LiquidRoundedRectangle(borderRadius: 999),
           useOwnLayer: true,
           quality: GlassQuality.premium,
           stretch: 0.5,
@@ -652,7 +742,8 @@ class _HomeViewState extends State<_HomeView> {
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               Icon(Icons.play_arrow, color: Colors.white, size: 16),
               SizedBox(width: 4),
-              Text('进直播间', style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)),
+              Text('进直播间',
+                  style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w700)),
             ]),
           ),
         ),
@@ -660,16 +751,18 @@ class _HomeViewState extends State<_HomeView> {
     );
   }
 
-  // ★ 登录态改读响应式 UserProfile：保存/退出即时生效，无需重启
   Widget _quickRow() {
     return Row(children: [
       Expanded(child: _quickCard(Icons.subscriptions_outlined, kAccent, '我的订阅', widget.onOpenFollows)),
       const SizedBox(width: 10),
-      Expanded(child: Obx(() => _quickCard(Icons.account_circle, const Color(0xFFFFB25E),
-          UserProfile.to.logged.value ? '已登录' : '登录',
-          () => UserProfile.to.logged.value
-              ? ProfilePage.onJumpTab?.call(3)
-              : Get.toNamed('/huya_login')))),
+      Expanded(child: Obx(() => _quickCard(
+            Icons.account_circle,
+            const Color(0xFFFFB25E),
+            UserProfile.to.logged.value ? '已登录' : '登录',
+            () => UserProfile.to.logged.value
+                ? ProfilePage.onJumpTab?.call(3)
+                : Get.toNamed('/huya_login'),
+          ))),
     ]);
   }
 
@@ -678,15 +771,18 @@ class _HomeViewState extends State<_HomeView> {
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(16), border: Border.all(color: kLine)),
+        decoration: BoxDecoration(
+            color: kCard, borderRadius: BorderRadius.circular(16), border: Border.all(color: kLine)),
         child: Row(children: [
           Container(
             width: 32, height: 32,
-            decoration: BoxDecoration(color: color.withOpacity(0.12), borderRadius: BorderRadius.circular(10)),
+            decoration: BoxDecoration(
+                color: color.withOpacity(0.12), borderRadius: BorderRadius.circular(10)),
             child: Icon(icon, color: color, size: 18),
           ),
           const SizedBox(width: 10),
-          Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+          Expanded(child: Text(label,
+              maxLines: 1, overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: kText, fontSize: 13, fontWeight: FontWeight.w600))),
           const Icon(Icons.chevron_right, color: Color(0xFFC4C9CF), size: 16),
         ]),
@@ -703,10 +799,12 @@ class _HomeViewState extends State<_HomeView> {
       const Spacer(),
       GlassIconButton(
         icon: const Icon(Icons.refresh, color: kAccent),
+        semanticLabel: '刷新推荐',
         size: 38,
         settings: LiquidGlassSettings(
             glassColor: const Color(0x99F2F2F7), thickness: 20, blur: 4,
-            lightIntensity: 0.3, specularSharpness: GlassSpecularSharpness.medium, shadowElevation: 1.0),
+            lightIntensity: 0.3, specularSharpness: GlassSpecularSharpness.medium,
+            shadowElevation: 1.0),
         onPressed: _loadFirst,
       ),
     ]);
@@ -716,7 +814,6 @@ class _HomeViewState extends State<_HomeView> {
     if (_loading && _left.isEmpty && _right.isEmpty) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 60),
-        // ★ 玻璃加载圈
         child: Center(child: GlassProgressIndicator.circular()),
       );
     }
@@ -725,7 +822,8 @@ class _HomeViewState extends State<_HomeView> {
         onTap: _loadFirst,
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 40),
-          decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(20), border: Border.all(color: kLine)),
+          decoration: BoxDecoration(
+              color: kCard, borderRadius: BorderRadius.circular(20), border: Border.all(color: kLine)),
           child: const Column(children: [
             Icon(Icons.wifi_off_outlined, color: Color(0xFFC4C9CF), size: 36),
             SizedBox(height: 8),
@@ -748,7 +846,8 @@ class _HomeViewState extends State<_HomeView> {
       onLongPress: () => _showRoomBar(it),
       child: Container(
         margin: const EdgeInsets.only(bottom: 10),
-        decoration: BoxDecoration(color: kCard, borderRadius: BorderRadius.circular(20), border: Border.all(color: kLine)),
+        decoration: BoxDecoration(
+            color: kCard, borderRadius: BorderRadius.circular(20), border: Border.all(color: kLine)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           ClipRRect(
             borderRadius: const BorderRadius.vertical(top: Radius.circular(19)),
@@ -765,7 +864,8 @@ class _HomeViewState extends State<_HomeView> {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                   decoration: BoxDecoration(color: kAccent, borderRadius: BorderRadius.circular(8)),
-                  child: const Text('直播中', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w700)),
+                  child: const Text('直播中',
+                      style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w700)),
                 ),
               ),
               Positioned(
@@ -776,7 +876,8 @@ class _HomeViewState extends State<_HomeView> {
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
                     const Icon(Icons.remove_red_eye, size: 10, color: Colors.white70),
                     const SizedBox(width: 3),
-                    Text(_fmtView(it.viewers), style: const TextStyle(color: Colors.white, fontSize: 9)),
+                    Text(_fmtView(it.viewers),
+                        style: const TextStyle(color: Colors.white, fontSize: 9)),
                   ]),
                 ),
               ),
@@ -785,13 +886,17 @@ class _HomeViewState extends State<_HomeView> {
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(it.title, maxLines: 2, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: kText, fontSize: 13, fontWeight: FontWeight.w600, height: 1.3)),
+              Text(it.title,
+                  maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      color: kText, fontSize: 13, fontWeight: FontWeight.w600, height: 1.3)),
               const SizedBox(height: 8),
               Row(children: [
                 CircleAvatar(radius: 9, backgroundColor: const Color(0xFFF2F3F5),
                     backgroundImage: it.avatar.isNotEmpty ? NetworkImage(it.avatar) : null,
-                    child: it.avatar.isEmpty ? const Icon(Icons.person, size: 10, color: Color(0xFFA6ADB5)) : null),
+                    child: it.avatar.isEmpty
+                        ? const Icon(Icons.person, size: 10, color: Color(0xFFA6ADB5))
+                        : null),
                 const SizedBox(width: 6),
                 Expanded(child: Text(it.game.isNotEmpty ? '${it.nick} · ${it.game}' : it.nick,
                     maxLines: 1, overflow: TextOverflow.ellipsis,
@@ -822,7 +927,8 @@ class _HomeViewState extends State<_HomeView> {
     if (_end) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 16),
-        child: Center(child: Text('— 到底啦 —', style: TextStyle(color: Color(0xFFA6ADB5), fontSize: 11))),
+        child: Center(child: Text('— 到底啦 —',
+            style: TextStyle(color: Color(0xFFA6ADB5), fontSize: 11))),
       );
     }
     return const SizedBox(height: 8);
@@ -838,6 +944,8 @@ class _HomeViewState extends State<_HomeView> {
         content: TextField(
           controller: ctrl,
           keyboardType: TextInputType.number,
+          autocorrect: false,
+          enableSuggestions: false,
           style: const TextStyle(color: kText),
           decoration: const InputDecoration(
               hintText: '输入房间号，如 31343932',
