@@ -151,8 +151,8 @@ class _ProfilePageState extends State<ProfilePage> {
               ]),
               const SizedBox(height: 8),
               const Text(
-                '把 DevTools 里 getWebUserBaseInfo 的响应文本整段粘进来（含头像 URL / 昵称 / hy_ 号即可），'
-                '离线解析，立刻生效。',
+                '把 i.huya.com 的 HTML 或 getWebUserBaseInfo 的响应整段粘进来，'
+                '离线解析昵称 / 头像 / 等级 / 虎牙号，立刻生效。',
                 style: TextStyle(color: kSub, fontSize: 12, height: 1.55),
               ),
               const SizedBox(height: 12),
@@ -171,7 +171,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   enableSuggestions: false,
                   style: const TextStyle(color: kText, fontSize: 12, height: 1.5),
                   decoration: const InputDecoration(
-                    hintText: '粘贴响应文本…',
+                    hintText: '粘贴 HTML / 响应文本…',
                     hintStyle: TextStyle(color: Color(0xFFA6ADB5), fontSize: 13),
                     border: InputBorder.none,
                     isDense: true,
@@ -384,6 +384,7 @@ class _ProfilePageState extends State<ProfilePage> {
             _section('账号资料'),
             const SizedBox(height: 8),
             _accountGroup(),
+            _basicInfoSection(),
             const SizedBox(height: 20),
             _section('我的服务'),
             const SizedBox(height: 8),
@@ -779,6 +780,51 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
           ]),
         ),
+      ]);
+    });
+  }
+
+  Widget _basicInfoSection() {
+    return Obx(() {
+      final p = UserProfile.to;
+      if (!p.logged.value) return const SizedBox.shrink();
+      final a = p.age.value;
+      final g = p.gender.value;
+      final l = p.location.value;
+      final s = p.signature.value;
+      if (a.isEmpty && g.isEmpty && l.isEmpty && s.isEmpty) {
+        return const SizedBox.shrink();
+      }
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const SizedBox(height: 20),
+        _section('基础信息'),
+        const SizedBox(height: 8),
+        _group([
+          if (a.isNotEmpty) ...[_kvRow(Icons.cake_outlined, _kAmber, '年龄', a), _divider()],
+          if (g.isNotEmpty) ...[_kvRow(Icons.wc_outlined, _kCyan, '性别', g), _divider()],
+          if (l.isNotEmpty) ...[_kvRow(Icons.place_outlined, _kGreen, '所在地', l), _divider()],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 13, 16, 14),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Container(
+                width: 34, height: 34,
+                decoration: BoxDecoration(
+                    color: _kViolet.withOpacity(0.12), borderRadius: BorderRadius.circular(10)),
+                child: const Icon(Icons.edit_note_outlined, color: _kViolet, size: 18),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('个性签名',
+                      style: TextStyle(color: kText, fontSize: 15, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  Text(s.isEmpty ? '未填写' : s,
+                      style: const TextStyle(color: kSub, fontSize: 12.5, height: 1.5)),
+                ]),
+              ),
+            ]),
+          ),
+        ]),
       ]);
     });
   }
