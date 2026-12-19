@@ -104,7 +104,7 @@ class _ProfilePageState extends State<ProfilePage> {
         inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(3)],
         style: const TextStyle(color: kText, fontSize: 15),
         decoration: const InputDecoration(
-          hintText: '如 12',
+          hintText: '1 – 120',
           hintStyle: TextStyle(color: Color(0xFFA6ADB5)),
           prefixText: 'Lv. ',
           prefixStyle: TextStyle(color: kSub),
@@ -120,8 +120,120 @@ class _ProfilePageState extends State<ProfilePage> {
     ));
     if (v != null && v.trim().isNotEmpty) {
       await p.setLevel(v);
-      Get.snackbar('已保存', '等级已更新', snackPosition: SnackPosition.BOTTOM);
+      Get.snackbar('已保存', '等级已更新（仅接受 1–120）', snackPosition: SnackPosition.BOTTOM);
     }
+  }
+
+  void _showImport() {
+    final p = UserProfile.to;
+    final ctrl = TextEditingController();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: kCard,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+      builder: (sheetCtx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(sheetCtx).viewInsets.bottom),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                const Icon(Icons.download_for_offline_outlined, color: _kViolet, size: 19),
+                const SizedBox(width: 8),
+                const Text('从抓包导入资料',
+                    style: TextStyle(color: kText, fontSize: 15, fontWeight: FontWeight.w800)),
+                const Spacer(),
+                GestureDetector(
+                  onTap: () => Navigator.of(sheetCtx).pop(),
+                  child: const Icon(Icons.close, color: Color(0xFFA6ADB5), size: 18),
+                ),
+              ]),
+              const SizedBox(height: 8),
+              const Text(
+                '把 DevTools 里 getWebUserBaseInfo 的响应文本整段粘进来（含头像 URL / 昵称 / hy_ 号即可），'
+                '离线解析，立刻生效。',
+                style: TextStyle(color: kSub, fontSize: 12, height: 1.55),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF7F8FA),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: kLine),
+                ),
+                child: TextField(
+                  controller: ctrl,
+                  maxLines: 7,
+                  minLines: 5,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  style: const TextStyle(color: kText, fontSize: 12, height: 1.5),
+                  decoration: const InputDecoration(
+                    hintText: '粘贴响应文本…',
+                    hintStyle: TextStyle(color: Color(0xFFA6ADB5), fontSize: 13),
+                    border: InputBorder.none,
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(children: [
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () async {
+                      final d = await Clipboard.getData(Clipboard.kTextPlain);
+                      if (d?.text != null) {
+                        ctrl.text = d!.text!;
+                        ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      decoration: BoxDecoration(
+                        color: kCard,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: kLine),
+                      ),
+                      child: const Center(
+                        child: Text('读剪贴板',
+                            style: TextStyle(color: kText, fontSize: 13, fontWeight: FontWeight.w700)),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: GestureDetector(
+                    onTap: () async {
+                      final msg = await p.importFromCapture(ctrl.text);
+                      if (!sheetCtx.mounted) return;
+                      Navigator.of(sheetCtx).pop();
+                      Get.snackbar('导入结果', msg,
+                          snackPosition: SnackPosition.BOTTOM,
+                          duration: const Duration(seconds: 4));
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(colors: [_kOrangeHi, _kOrangeLo]),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: const Center(
+                        child: Text('解析并保存',
+                            style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  ),
+                ),
+              ]),
+            ]),
+          ),
+        ),
+      ),
+    );
   }
 
   void _showDiag() {
@@ -131,7 +243,7 @@ class _ProfilePageState extends State<ProfilePage> {
       backgroundColor: kCard,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
-      builder: (_) => SafeArea(
+      builder: (sheetCtx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -142,14 +254,14 @@ class _ProfilePageState extends State<ProfilePage> {
                   style: TextStyle(color: kText, fontSize: 15, fontWeight: FontWeight.w800)),
               const Spacer(),
               GestureDetector(
-                onTap: () => Navigator.of(context).pop(),
+                onTap: () => Navigator.of(sheetCtx).pop(),
                 child: const Icon(Icons.close, color: Color(0xFFA6ADB5), size: 18),
               ),
             ]),
             const SizedBox(height: 12),
             Obx(() => Container(
                   width: double.infinity,
-                  constraints: const BoxConstraints(maxHeight: 260),
+                  constraints: const BoxConstraints(maxHeight: 240),
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: const Color(0xFFF7F8FA),
@@ -158,30 +270,32 @@ class _ProfilePageState extends State<ProfilePage> {
                   ),
                   child: SingleChildScrollView(
                     child: SelectableText(
-                      p.diag.value.isEmpty ? '（尚未发起请求，点下方「重新取数」）' : p.diag.value,
+                      p.diag.value.isEmpty ? '（尚未发起请求）' : p.diag.value,
                       style: const TextStyle(color: Color(0xFF576066), fontSize: 11.5, height: 1.7),
                     ),
                   ),
                 )),
             const SizedBox(height: 12),
+            GestureDetector(
+              onTap: () { Navigator.of(sheetCtx).pop(); _showImport(); },
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 13),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(colors: [_kOrangeHi, _kOrangeLo]),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: const Center(
+                  child: Text('从抓包导入（离线必成）',
+                      style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w800)),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
             Row(children: [
               Expanded(
                 child: GestureDetector(
-                  onTap: () { Navigator.of(context).pop(); p.refresh(); },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    decoration: BoxDecoration(color: kAccent, borderRadius: BorderRadius.circular(999)),
-                    child: const Center(
-                      child: Text('重新取数',
-                          style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w800)),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: GestureDetector(
-                  onTap: () { Navigator.of(context).pop(); p.clearManual(); },
+                  onTap: () { Navigator.of(sheetCtx).pop(); p.refresh(); },
                   child: Container(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     decoration: BoxDecoration(
@@ -190,8 +304,26 @@ class _ProfilePageState extends State<ProfilePage> {
                       border: Border.all(color: kAccent),
                     ),
                     child: const Center(
+                      child: Text('重新取数',
+                          style: TextStyle(color: kAccent, fontSize: 13, fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: GestureDetector(
+                  onTap: () { Navigator.of(sheetCtx).pop(); p.clearManual(); },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    decoration: BoxDecoration(
+                      color: kCard,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: kLine),
+                    ),
+                    child: const Center(
                       child: Text('清除手动值',
-                          style: TextStyle(color: kAccent, fontSize: 14, fontWeight: FontWeight.w800)),
+                          style: TextStyle(color: kSub, fontSize: 13, fontWeight: FontWeight.w700)),
                     ),
                   ),
                 ),
@@ -307,6 +439,7 @@ class _ProfilePageState extends State<ProfilePage> {
       final av = p.avatar.value;
       final id = p.uid.value;
       final lv = p.level.value;
+      final hy = p.hyId.value;
       final busy = p.loading.value;
       final err = p.error.value;
 
@@ -368,6 +501,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       Wrap(spacing: 6, runSpacing: 6, children: [
                         _heroChip(logged ? Icons.verified_user : Icons.login, logged ? '已登录' : '未登录'),
                         if (logged && lv.isNotEmpty) _heroChip(Icons.military_tech, 'Lv.$lv'),
+                        if (logged && hy.isNotEmpty) _heroChip(Icons.badge_outlined, hy),
                         if (logged && id.isNotEmpty) _heroChip(Icons.tag, id),
                       ]),
                     ]),
@@ -425,15 +559,15 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
                 if (err.isNotEmpty) ...[
                   GestureDetector(
-                    onTap: p.refresh,
-                    child: const Text('重试',
-                        style: TextStyle(color: kAccent, fontSize: 12, fontWeight: FontWeight.w800)),
+                    onTap: _showImport,
+                    child: const Text('导入',
+                        style: TextStyle(color: _kViolet, fontSize: 12, fontWeight: FontWeight.w800)),
                   ),
                   const SizedBox(width: 12),
                   GestureDetector(
-                    onTap: _editNickname,
-                    child: const Text('手动填',
-                        style: TextStyle(color: _kViolet, fontSize: 12, fontWeight: FontWeight.w800)),
+                    onTap: p.refresh,
+                    child: const Text('重试',
+                        style: TextStyle(color: kAccent, fontSize: 12, fontWeight: FontWeight.w800)),
                   ),
                 ],
               ]),
@@ -511,7 +645,7 @@ class _ProfilePageState extends State<ProfilePage> {
         Icon(icon, size: 11, color: Colors.white),
         const SizedBox(width: 4),
         ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 150),
+          constraints: const BoxConstraints(maxWidth: 148),
           child: Text(text,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -580,6 +714,9 @@ class _ProfilePageState extends State<ProfilePage> {
         _divider(),
         _kvRow(Icons.tag, _kCyan, 'UID', logged ? (p.uid.value.isNotEmpty ? p.uid.value : '—') : '未登录'),
         _divider(),
+        _kvRow(Icons.verified_outlined, _kGreen, '虎牙号',
+            logged ? (p.hyId.value.isNotEmpty ? p.hyId.value : '—') : '未登录'),
+        _divider(),
         _kvRow(Icons.military_tech_outlined, _kViolet, '等级', lvText(),
             onTap: logged ? _editLevel : null,
             trailing: p.levelManual.value ? _manualTag() : null),
@@ -600,6 +737,18 @@ class _ProfilePageState extends State<ProfilePage> {
                 Text(logged ? _agoText(p.updatedAt.value) : '登录后可同步',
                     style: const TextStyle(color: kSub, fontSize: 12)),
               ]),
+            ),
+            GestureDetector(
+              onTap: _showImport,
+              child: Container(
+                width: 34, height: 34,
+                margin: const EdgeInsets.only(right: 6),
+                decoration: BoxDecoration(
+                  color: _kViolet.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: const Icon(Icons.download_for_offline_outlined, color: _kViolet, size: 17),
+              ),
             ),
             GestureDetector(
               onTap: _showDiag,
@@ -646,6 +795,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Widget _kvRow(IconData icon, Color color, String k, String v,
       {VoidCallback? onTap, Widget? trailing}) {
+    final actionable = v == '点击填写';
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
@@ -667,9 +817,9 @@ class _ProfilePageState extends State<ProfilePage> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: onTap != null && (v == '点击填写') ? kAccent : kSub,
+                  color: actionable ? kAccent : kSub,
                   fontSize: 13,
-                  fontWeight: v == '点击填写' ? FontWeight.w700 : FontWeight.w400,
+                  fontWeight: actionable ? FontWeight.w700 : FontWeight.w400,
                 )),
           ),
           if (onTap != null) ...[
