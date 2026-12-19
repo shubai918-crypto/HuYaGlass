@@ -4,13 +4,6 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-/// 虎牙 WUP/Tars over HTTP（cdnws.api.huya.com）
-///
-/// baseinfo 结构已用真实抓包逐字节校验通过：
-///   Tars{0:int64 uid, 1:str guid, 2:str ua, 3:str "HUYA&ZH&2052",
-///        4:str "", 5:str "", 6:zero, 7:str "", 8:str4 cookie("; " 分隔),
-///        9:str traceId, 10:map{}}
-/// body 内层 tReq 的 cookie 用 ";" 无空格分隔（抓包 0x744=1860 已核对）。
 class HuyaWupResult {
   HuyaWupResult({
     required this.ok,
@@ -19,6 +12,7 @@ class HuyaWupResult {
     this.error = '',
     this.byteLength = 0,
     this.variant = '',
+    this.ms = 0,
   });
   final bool ok;
   final List<String> strings;
@@ -26,6 +20,7 @@ class HuyaWupResult {
   final String error;
   final int byteLength;
   final String variant;
+  final int ms;
 }
 
 class _TarsW {
@@ -183,7 +178,7 @@ class _TarsR {
       case 3:
         return _int(8);
       default:
-        throw const FormatException('len type');
+        throw const FormatException('len');
     }
   }
 
@@ -392,6 +387,100 @@ class HuyaWup {
     return w.take();
   }
 
+  static Future<HuyaWupResult> _attempt({
+    required String servant,
+    required String func,
+    required String reqName,
+    required String cookie,
+    required String ua,
+    required String origin,
+    required String referer,
+    required bool wide,
+    required int budgetMs,
+  }) async {
+    final sw = Stopwatch()..start();
+    final uid = uidFrom(cookie);
+    final guid = guidFrom(cookie);
+    final traceId = '${_hex(16)}:${_hex(16)}:0:0';
+    final bi = base64.encode(_baseInfo(
+      uid: uid, guid: guid, ua: ua, cookie: cookie, traceId: traceId,
+    ));
+    final body = _body(
+      servant: servant, func: func, reqName: reqName,
+      uid: uid, guid: guid, ua: ua, cookie: cookie, wide: wide,
+    );
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final url =
+        'https://cdnws.api.huya.com/?baseinfo=${Uri.encodeQueryComponent(bi)}&timestamp=$ts';
+
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 6)
+      ..idleTimeout = const Duration(seconds: 2);
+    try {
+      final req = await client.postUrl(Uri.parse(url)).timeout(const Duration(seconds: 7));
+      req.persistentConnection = false;
+      req.followRedirects = true;
+      // ★ 关键：Tars 网关需要这个 Content-Type，缺失时会挂住直到超时
+      req.headers.set('Content-Type', 'application/multipart-formdata');
+      req.headers.set('User-Agent',
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36');
+      req.headers.set('Accept', '*/*');
+      req.headers.set('Accept-Language', 'zh-CN,zh;q=0.9');
+      req.headers.set('Origin', origin);
+      req.headers.set('Referer', referer);
+      req.headers.set('Cache-Control', 'no-cache');
+      req.contentLength = body.length;
+      req.add(body);
+      final resp = await req.close().timeout(Duration(milliseconds: budgetMs));
+      if (resp.statusCode != 200) {
+        return HuyaWupResult(
+          ok: false, strings: const [], ints: const [],
+          error: 'HTTP ${resp.statusCode}', ms: sw.elapsedMilliseconds,
+          variant: wide ? 'wide' : 'compact',
+        );
+      }
+      final chunks = <int>[];
+      await for (final c in resp.timeout(Duration(milliseconds: budgetMs))) {
+        chunks.addAll(c);
+        if (chunks.length > 2 * 1024 * 1024) break;
+      }
+      final bytes = Uint8List.fromList(chunks);
+      if (bytes.isEmpty) {
+        return HuyaWupResult(
+          ok: false, strings: const [], ints: const [], error: '空响应',
+          ms: sw.elapsedMilliseconds, variant: wide ? 'wide' : 'compact',
+        );
+      }
+      final r = _TarsR(bytes);
+      try {
+        r.walk();
+      } catch (_) {}
+      var strings = r.strings;
+      if (strings.length < 2) {
+        final h = _harvest(bytes);
+        if (h.length > strings.length) strings = h;
+      }
+      return HuyaWupResult(
+        ok: strings.isNotEmpty,
+        strings: strings,
+        ints: r.ints,
+        byteLength: bytes.length,
+        variant: wide ? 'wide' : 'compact',
+        ms: sw.elapsedMilliseconds,
+        error: strings.isEmpty ? '${bytes.length}B 无字符串' : '',
+      );
+    } catch (e) {
+      final msg = e is TimeoutException ? '超时 ${budgetMs}ms' : '$e';
+      return HuyaWupResult(
+        ok: false, strings: const [], ints: const [], error: msg,
+        ms: sw.elapsedMilliseconds, variant: wide ? 'wide' : 'compact',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 两种包体编码并发发起，先成功的先返回；总耗时上限 ~9s
   static Future<HuyaWupResult> call({
     required String servant,
     required String func,
@@ -401,78 +490,36 @@ class HuyaWup {
     String origin = 'https://i.huya.com',
     String referer = 'https://i.huya.com/',
   }) async {
-    final uid = uidFrom(cookie);
-    if (uid <= 0) {
+    if (uidFrom(cookie) <= 0) {
       return HuyaWupResult(ok: false, strings: const [], ints: const [], error: 'Cookie 无 uid');
     }
-    final guid = guidFrom(cookie);
-    String lastErr = '';
+    final completer = Completer<HuyaWupResult>();
+    final errors = <String>[];
+    var pending = 2;
 
-    for (final wide in const [false, true]) {
-      final traceId = '${_hex(16)}:${_hex(16)}:0:0';
-      final bi = base64.encode(_baseInfo(
-        uid: uid, guid: guid, ua: ua, cookie: cookie, traceId: traceId,
-      ));
-      final body = _body(
-        servant: servant, func: func, reqName: reqName,
-        uid: uid, guid: guid, ua: ua, cookie: cookie, wide: wide,
-      );
-      final ts = DateTime.now().millisecondsSinceEpoch;
-      final url =
-          'https://cdnws.api.huya.com/?baseinfo=${Uri.encodeQueryComponent(bi)}&timestamp=$ts';
-
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
-      try {
-        final req = await client.postUrl(Uri.parse(url)).timeout(const Duration(seconds: 9));
-        req.headers.set('User-Agent',
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36');
-        req.headers.set('Accept', '*/*');
-        req.headers.set('Accept-Language', 'zh-CN,zh;q=0.9');
-        req.headers.set('Origin', origin);
-        req.headers.set('Referer', referer);
-        req.contentLength = body.length;
-        req.add(body);
-        final resp = await req.close().timeout(const Duration(seconds: 10));
-        if (resp.statusCode != 200) {
-          lastErr = 'HTTP ${resp.statusCode}';
-          continue;
-        }
-        final chunks = <int>[];
-        await for (final c in resp.timeout(const Duration(seconds: 12))) {
-          chunks.addAll(c);
-          if (chunks.length > 2 * 1024 * 1024) break;
-        }
-        final bytes = Uint8List.fromList(chunks);
-        if (bytes.isEmpty) {
-          lastErr = '空响应';
-          continue;
-        }
-        final r = _TarsR(bytes);
-        try {
-          r.walk();
-        } catch (_) {}
-        var strings = r.strings;
-        if (strings.length < 2) {
-          final h = _harvest(bytes);
-          if (h.length > strings.length) strings = h;
-        }
-        if (strings.isNotEmpty) {
-          return HuyaWupResult(
-            ok: true,
-            strings: strings,
-            ints: r.ints,
-            byteLength: bytes.length,
-            variant: wide ? 'wide' : 'compact',
-          );
-        }
-        lastErr = '${bytes.length} 字节但无字符串';
-      } catch (e) {
-        lastErr = '$e';
-      } finally {
-        client.close(force: true);
+    void finish(HuyaWupResult r) {
+      if (r.ok) {
+        if (!completer.isCompleted) completer.complete(r);
+        return;
+      }
+      errors.add('${r.variant}: ${r.error}');
+      pending--;
+      if (pending == 0 && !completer.isCompleted) {
+        completer.complete(HuyaWupResult(
+          ok: false, strings: const [], ints: const [], error: errors.join(' / '),
+        ));
       }
     }
-    return HuyaWupResult(ok: false, strings: const [], ints: const [], error: lastErr);
+
+    for (final wide in const [false, true]) {
+      unawaited(_attempt(
+        servant: servant, func: func, reqName: reqName, cookie: cookie,
+        ua: ua, origin: origin, referer: referer, wide: wide, budgetMs: 9000,
+      ).then(finish).catchError((Object e) {
+        finish(HuyaWupResult(ok: false, strings: const [], ints: const [], error: '$e'));
+      }));
+    }
+    return completer.future;
   }
 }
 
@@ -498,13 +545,50 @@ class HuyaProfileApi {
     'wupu', 'getUserLevelPrivilegePage', 'HUYA', 'ZH', '2052',
   };
 
+  static final RegExp avatarUrl =
+      RegExp(r'https?://[a-zA-Z0-9.\-]*msstatic\.com/avatar/[^"\s<>\\)\x00-\x1f]+');
+  static final RegExp hyIdRe = RegExp(r'hy_\d{6,}');
+  static final RegExp nickBeforeHy =
+      RegExp(r'([A-Za-z0-9_\u4e00-\u9fa5\-]{2,32})hy_\d{6,}');
+
   static bool _isProto(String s) =>
       _proto.contains(s) ||
       s.startsWith('webh5&') ||
       RegExp(r'^[0-9a-fA-F]{16,}(:[0-9a-fA-F]{16})*(:0:0)?$').hasMatch(s);
 
-  /// 抓包验证的顺序：… avatar → nick → hy_xxx
-  /// 所以昵称 = hyId 前一个非 URL 字符串（唯一可靠规则）
+  /// 从任意抓包文本 / 响应体里提取真实资料（离线、100% 可用的兜底通道）
+  static HuyaBaseInfo parseCapture(String text) {
+    if (text.trim().isEmpty) return HuyaBaseInfo(diag: '空文本');
+    final body = text.replaceAll(r'\/', '/');
+    final avatar = avatarUrl.firstMatch(body)?.group(0) ?? '';
+    final hyId = hyIdRe.firstMatch(body)?.group(0) ?? '';
+
+    String nick = '';
+    final adj = nickBeforeHy.firstMatch(body);
+    if (adj != null) nick = adj.group(1)!;
+    if (nick.isEmpty) {
+      for (final re in [
+        RegExp(r'"nick"\s*:\s*"([^"]{1,32})"'),
+        RegExp(r'"sNick"\s*:\s*"([^"]{1,32})"'),
+        RegExp(r'"nickName"\s*:\s*"([^"]{1,32})"'),
+        RegExp(r'"nickname"\s*:\s*"([^"]{1,32})"'),
+      ]) {
+        final m = re.firstMatch(body);
+        if (m != null) {
+          nick = m.group(1)!;
+          break;
+        }
+      }
+    }
+    if (nick.isNotEmpty && (_isProto(nick) || nick.startsWith('http'))) nick = '';
+    return HuyaBaseInfo(
+      nick: nick,
+      avatar: avatar,
+      hyId: hyId,
+      diag: '导入：昵称="${nick.isEmpty ? "未识别" : nick}" 头像=${avatar.isEmpty ? "无" : "有"} 虎牙号=${hyId.isEmpty ? "无" : hyId}',
+    );
+  }
+
   static Future<HuyaBaseInfo> baseInfo(String cookie) async {
     final r = await HuyaWup.call(
       servant: 'webLiveUI',
@@ -515,9 +599,8 @@ class HuyaProfileApi {
       referer: 'https://i.huya.com/',
     );
     if (!r.ok) {
-      return HuyaBaseInfo(diag: '✗ getWebUserBaseInfo — ${r.error}');
+      return HuyaBaseInfo(diag: '✗ getWebUserBaseInfo — ${r.error}（${r.ms}ms）');
     }
-
     final s = r.strings;
     String avatar = '';
     String hyId = '';
@@ -531,7 +614,6 @@ class HuyaProfileApi {
         hyIdx = k;
       }
     }
-
     String nick = '';
     if (hyIdx > 0) {
       for (var k = hyIdx - 1; k >= 0 && k >= hyIdx - 3; k--) {
@@ -542,7 +624,6 @@ class HuyaProfileApi {
         break;
       }
     }
-
     final hits = <String>[
       if (nick.isNotEmpty) '昵称',
       if (avatar.isNotEmpty) '头像',
@@ -554,12 +635,11 @@ class HuyaProfileApi {
       hyId: hyId,
       raw: s,
       diag: hits.isEmpty
-          ? '· getWebUserBaseInfo(${r.variant}) ${r.byteLength}B — 未命中\n  字段: ${s.take(14).join(" | ")}'
-          : '✓ getWebUserBaseInfo(${r.variant}) — 命中 ${hits.join("/")}\n  昵称="$nick"  虎牙号=$hyId',
+          ? '· getWebUserBaseInfo(${r.variant} ${r.ms}ms) ${r.byteLength}B 未命中\n  字段: ${s.take(14).join(" | ")}'
+          : '✓ getWebUserBaseInfo(${r.variant} ${r.ms}ms) — ${hits.join("/")}\n  昵称="$nick"  虎牙号=$hyId',
     );
   }
 
-  /// 等级：只认明确文本；数值候选必须唯一且在 1–120，否则留空不猜
   static Future<(String, String)> level(String cookie) async {
     final r = await HuyaWup.call(
       servant: 'wupu',
@@ -569,8 +649,7 @@ class HuyaProfileApi {
       origin: 'https://hd.huya.com',
       referer: 'https://hd.huya.com/web/icenter-userlevel/index.html',
     );
-    if (!r.ok) return ('', '✗ getUserLevelPrivilegePage — ${r.error}');
-
+    if (!r.ok) return ('', '✗ getUserLevelPrivilegePage — ${r.error}（${r.ms}ms）');
     for (final s in r.strings) {
       final m = RegExp(r'(?:Lv\.?|等级)\s*(\d{1,3})').firstMatch(s);
       if (m != null) {
@@ -579,14 +658,12 @@ class HuyaProfileApi {
       }
     }
     final cands = r.ints.where((v) => v > 0 && v <= 120).toSet().toList();
-    if (cands.length == 1) {
-      return ('${cands.first}', '✓ 等级唯一候选 ${cands.first}');
-    }
+    if (cands.length == 1) return ('${cands.first}', '✓ 等级唯一候选 ${cands.first}');
     return (
       '',
       cands.isEmpty
-          ? '· getUserLevelPrivilegePage ${r.byteLength}B — 无 1–120 候选（原始整数 ${r.ints.take(16).join(",")}）'
-          : '· 等级候选不唯一（${cands.join(",")}），不猜，可手动填写',
+          ? '· getUserLevelPrivilegePage ${r.byteLength}B — 无 1–120 候选'
+          : '· 等级候选不唯一（${cands.join(",")}），不猜',
     );
   }
 }
