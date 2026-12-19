@@ -6,6 +6,8 @@ import 'package:get/get.dart';
 import 'package:live_core/live_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'huya_wup.dart';
+
 class _Src {
   _Src(this.label, this.url, this.global);
   final String label;
@@ -17,18 +19,16 @@ class _Parsed {
   String nick = '';
   String avatar = '';
   String level = '';
-  bool get any => nick.isNotEmpty || avatar.isNotEmpty || level.isNotEmpty;
 }
 
-/// 登录用户真实资料：昵称 / 头像 / UID / 等级
+/// 登录用户真实资料：昵称 / 头像 / UID / 等级 / 虎牙号
 ///
-/// 取数策略（多源合并，不再"拿到头像就收工"）：
-///   1. UID 直接从 Cookie 的 udb_uid / yyuid 解析，登录瞬间可见；
-///   2. 依次请求 用户 JSON → 个人中心 → 虎牙首页 → 空间页，
-///      每个源解析出的字段**累加合并**，直到昵称+头像+等级齐全才停；
-///   3. 首页含大量推荐主播，只信任「UID 邻域」与「头像 URL 邻域」两个锚点窗口，
-///      避免把别人的昵称当成自己的；
-///   4. 全部失败时支持手动补全并持久化，页面永不退回占位符。
+/// 取数顺序：
+///   1. UID / guid 直接从 Cookie 解析（登录瞬间可见）；
+///   2. **WUP 官方接口** webLiveUI.getWebUserBaseInfo → 真实昵称 + 头像 + 虎牙号；
+///      wupu.getUserLevelPrivilegePage → 等级；
+///   3. WUP 不可用时退回 HTML 多源合并（个人中心 / 首页 / 空间页）；
+///   4. 全部失败可手动补全并持久化，页面永不退回占位符。
 class UserProfile extends GetxService {
   static UserProfile get to => Get.find();
 
@@ -37,6 +37,7 @@ class UserProfile extends GetxService {
   final avatar = ''.obs;
   final uid = ''.obs;
   final level = ''.obs;
+  final hyId = ''.obs;
 
   final loading = false.obs;
   final error = ''.obs;
@@ -50,6 +51,7 @@ class UserProfile extends GetxService {
   static const _kAvatar = 'up_avatar';
   static const _kUid = 'up_uid';
   static const _kLevel = 'up_level';
+  static const _kHyId = 'up_hyid';
   static const _kTs = 'up_ts';
   static const _kNickManual = 'up_nick_manual';
   static const _kLevelManual = 'up_level_manual';
@@ -58,7 +60,6 @@ class UserProfile extends GetxService {
   bool _fetching = false;
   bool _restored = false;
 
-  // ── 高可信 JSON 键（双引号 / 单引号都吃）────────────────────────
   static final List<RegExp> _nickJson = [
     RegExp(r'"nick"\s*:\s*"([^"]{1,40})"'),
     RegExp(r'"sNick"\s*:\s*"([^"]{1,40})"'),
@@ -69,47 +70,36 @@ class UserProfile extends GetxService {
     RegExp(r'"yyNick"\s*:\s*"([^"]{1,40})"'),
     RegExp(r'"userName"\s*:\s*"([^"]{1,40})"'),
     RegExp(r'"username"\s*:\s*"([^"]{1,40})"'),
-    RegExp(r'"sUserName"\s*:\s*"([^"]{1,40})"'),
     RegExp(r"'nick'\s*:\s*'([^']{1,40})'"),
     RegExp(r"'sNick'\s*:\s*'([^']{1,40})'"),
-    RegExp(r"'nickname'\s*:\s*'([^']{1,40})'"),
-    RegExp(r"'userName'\s*:\s*'([^']{1,40})'"),
   ];
 
-  // ── 仅在锚点窗口内启用的低可信来源（HTML / 泛化键）──────────────
   static final List<RegExp> _nickContext = [
     RegExp(r'"name"\s*:\s*"([^"]{1,40})"'),
-    RegExp(r"'name'\s*:\s*'([^']{1,40})'"),
     RegExp(r'class="nick"[^>]*>\s*([^<]{1,40})\s*<'),
     RegExp(r'class="nickname"[^>]*>\s*([^<]{1,40})\s*<'),
     RegExp(r'class="user-name"[^>]*>\s*([^<]{1,40})\s*<'),
     RegExp(r'class="username"[^>]*>\s*([^<]{1,40})\s*<'),
     RegExp(r'class="user-nick"[^>]*>\s*([^<]{1,40})\s*<'),
-    RegExp(r'id="nick"[^>]*>\s*([^<]{1,40})\s*<'),
     RegExp(r'alt="([^"]{1,40})"[^>]*class="[^"]*avatar'),
-    RegExp(r'class="[^"]*avatar[^"]*"[^>]*alt="([^"]{1,40})"'),
-    RegExp(r'title="([^"]{1,40})"[^>]*class="[^"]*(?:nick|user)'),
   ];
 
   static final List<RegExp> _avatarJson = [
     RegExp(r'"avatar180"\s*:\s*"([^"]{4,300})"'),
     RegExp(r'"sAvatar180"\s*:\s*"([^"]{4,300})"'),
     RegExp(r'"avatarUrl"\s*:\s*"([^"]{4,300})"'),
-    RegExp(r'"avatar_180"\s*:\s*"([^"]{4,300})"'),
     RegExp(r'"avatar"\s*:\s*"([^"]{4,300})"'),
     RegExp(r'"sAvatar"\s*:\s*"([^"]{4,300})"'),
-    RegExp(r"'avatar'\s*:\s*'([^']{4,300})'"),
   ];
 
   static final RegExp _avatarUrlRe =
       RegExp(r'https?://[a-zA-Z0-9.\-]*msstatic\.com/avatar/[^"\s<>\\)]+');
-
   static final RegExp _avatarSrcRe =
       RegExp(r'src="([^"]*msstatic\.com/avatar/[^"]+)"');
+  static final RegExp _hyIdRe = RegExp(r'hy_\d{6,}');
 
   static final List<RegExp> _levelRes = [
-    RegExp(r'"(?:level|iLevel|userLevel|uLevel|grade|userGrade|anchorLevel)"\s*:\s*"?(\d{1,3})"?'),
-    RegExp(r"'(?:level|iLevel|userLevel|grade)'\s*:\s*'?(\d{1,3})'?"),
+    RegExp(r'"(?:level|iLevel|userLevel|uLevel|grade|userGrade)"\s*:\s*"?(\d{1,3})"?'),
     RegExp(r'class="[^"]*level[^"]*"[^>]*>\s*(?:Lv\.?\s*)?(\d{1,3})'),
     RegExp(r'Lv\.?\s*(\d{1,3})'),
     RegExp(r'等级[^\d]{0,8}(\d{1,3})'),
@@ -144,6 +134,7 @@ class UserProfile extends GetxService {
       avatar.value = p.getString(_kAvatar) ?? '';
       uid.value = p.getString(_kUid) ?? '';
       level.value = p.getString(_kLevel) ?? '';
+      hyId.value = p.getString(_kHyId) ?? '';
       updatedAt.value = p.getInt(_kTs) ?? 0;
       nickManual.value = p.getBool(_kNickManual) ?? false;
       levelManual.value = p.getBool(_kLevelManual) ?? false;
@@ -159,6 +150,7 @@ class UserProfile extends GetxService {
       await p.setString(_kAvatar, avatar.value);
       await p.setString(_kUid, uid.value);
       await p.setString(_kLevel, level.value);
+      await p.setString(_kHyId, hyId.value);
       await p.setInt(_kTs, updatedAt.value);
       await p.setBool(_kNickManual, nickManual.value);
       await p.setBool(_kLevelManual, levelManual.value);
@@ -174,14 +166,15 @@ class UserProfile extends GetxService {
       avatar.value = '';
       uid.value = '';
       level.value = '';
+      hyId.value = '';
       error.value = '';
       updatedAt.value = 0;
       nickManual.value = false;
       levelManual.value = false;
       return;
     }
-    final id = _uidFromCookie(m.cookie);
-    if (id.isNotEmpty) uid.value = id;
+    final id = HuyaWup.uidFrom(m.cookie);
+    if (id > 0) uid.value = '$id';
     if (!_restored) return;
     if (nickname.isEmpty || avatar.isEmpty || level.isEmpty) ensureLoaded();
   }
@@ -192,22 +185,7 @@ class UserProfile extends GetxService {
     refresh();
   }
 
-  String _uidFromCookie(String cookie) {
-    for (final k in const ['udb_uid', 'yyuid', 'uid']) {
-      final m = RegExp('(?:^|;\\s*)$k=([^;]+)').firstMatch(cookie);
-      if (m != null) {
-        final v = m.group(1)!.trim();
-        if (v.isNotEmpty && v != '0') return v;
-      }
-    }
-    return '';
-  }
-
-  List<_Src> _sources(String id) => [
-        if (id.isNotEmpty)
-          _Src('用户 JSON', 'https://mp.huya.com/cache.php?m=Profile&do=getProfile&uid=$id', true),
-        if (id.isNotEmpty)
-          _Src('用户 JSON·备用', 'https://www.huya.com/cache.php?m=Profile&do=getProfile&uid=$id', true),
+  List<_Src> _htmlSources(String id) => [
         _Src('个人中心', 'https://i.huya.com/', true),
         _Src('虎牙首页', 'https://www.huya.com/', false),
         if (id.isNotEmpty) _Src('空间页', 'https://www.huya.com/$id', true),
@@ -225,8 +203,8 @@ class UserProfile extends GetxService {
     error.value = '';
 
     final cookie = m.cookie;
-    final id = _uidFromCookie(cookie);
-    if (id.isNotEmpty) uid.value = id;
+    final id = HuyaWup.uidFrom(cookie);
+    if (id > 0) uid.value = '$id';
 
     final log = <String>[];
     String nick = nickManual.value ? nickname.value : '';
@@ -234,27 +212,42 @@ class UserProfile extends GetxService {
     String lv = levelManual.value ? level.value : '';
 
     try {
-      for (final s in _sources(id)) {
-        if (nick.isNotEmpty && av.isNotEmpty && lv.isNotEmpty) break;
-        final body = await _get(s.url, cookie);
-        if (body.isEmpty) {
-          log.add('✗ ${s.label} — 无响应 / 非 200');
-          continue;
+      // ① 官方 WUP 接口
+      final base = await HuyaProfileApi.baseInfo(cookie);
+      log.add(base.diag);
+      if (nick.isEmpty && base.nick.isNotEmpty) nick = base.nick;
+      if (av.isEmpty && base.avatar.isNotEmpty) av = base.avatar;
+      if (base.hyId.isNotEmpty) hyId.value = base.hyId;
+
+      if (lv.isEmpty) {
+        final (l, d) = await HuyaProfileApi.level(cookie);
+        log.add(d);
+        if (l.isNotEmpty) lv = l;
+      }
+
+      // ② HTML 兜底（只补还缺的字段）
+      if (nick.isEmpty || av.isEmpty || lv.isEmpty) {
+        for (final s in _htmlSources('$id')) {
+          if (nick.isNotEmpty && av.isNotEmpty && lv.isNotEmpty) break;
+          final body = await _get(s.url, cookie);
+          if (body.isEmpty) {
+            log.add('✗ ${s.label} — 无响应');
+            continue;
+          }
+          final got = _parse(body, '$id', global: s.global);
+          final hits = <String>[];
+          if (nick.isEmpty && got.nick.isNotEmpty) { nick = got.nick; hits.add('昵称'); }
+          if (av.isEmpty && got.avatar.isNotEmpty) { av = got.avatar; hits.add('头像'); }
+          if (lv.isEmpty && got.level.isNotEmpty) { lv = got.level; hits.add('等级'); }
+          log.add(hits.isEmpty
+              ? '· ${s.label} — ${body.length} 字节，无新字段'
+              : '✓ ${s.label} — 命中 ${hits.join("/")}');
         }
-        final got = _parse(body, id, global: s.global);
-        final hits = <String>[];
-        if (nick.isEmpty && got.nick.isNotEmpty) { nick = got.nick; hits.add('昵称'); }
-        if (av.isEmpty && got.avatar.isNotEmpty) { av = got.avatar; hits.add('头像'); }
-        if (lv.isEmpty && got.level.isNotEmpty) { lv = got.level; hits.add('等级'); }
-        log.add(hits.isEmpty
-            ? '· ${s.label} — ${body.length} 字节，无新字段'
-            : '✓ ${s.label} — 命中 ${hits.join("/")}');
       }
 
       if (nick.isNotEmpty && !nickManual.value) nickname.value = nick;
       if (av.isNotEmpty) avatar.value = av;
       if (lv.isNotEmpty && !levelManual.value) level.value = lv;
-
       if (nickname.isNotEmpty || avatar.isNotEmpty) {
         updatedAt.value = DateTime.now().millisecondsSinceEpoch;
       }
@@ -266,7 +259,7 @@ class UserProfile extends GetxService {
         if (level.isEmpty) '等级',
       ];
       error.value = missing.isEmpty ? '' : '未获取到${missing.join("、")}，可重试或手动补全';
-      diag.value = log.isEmpty ? '（无请求记录）' : log.join('\n');
+      diag.value = log.join('\n');
     } catch (e) {
       error.value = '网络异常，可重试或手动补全';
       diag.value = '${log.join("\n")}\n! 异常：$e';
@@ -337,7 +330,6 @@ class UserProfile extends GetxService {
     if (raw.isEmpty) return out;
     final body = _unescapeHtml(raw.replaceAll(r'\/', '/'));
 
-    // 锚点窗口：UID 出现处 + 头像 URL 出现处（昵称通常紧邻头像）
     final windows = <String>[];
     if (uid.isNotEmpty) {
       for (final m in RegExp(uid).allMatches(body).take(4)) {
@@ -386,9 +378,8 @@ class UserProfile extends GetxService {
       for (final re in _levelRes) {
         final m = re.firstMatch(text);
         if (m != null) {
-          final v = m.group(1)!;
-          final n = int.tryParse(v) ?? 0;
-          if (n > 0 && n <= 200) return v;
+          final n = int.tryParse(m.group(1)!) ?? 0;
+          if (n > 0 && n <= 200) return m.group(1)!;
         }
       }
       return '';
@@ -403,6 +394,10 @@ class UserProfile extends GetxService {
       if (out.nick.isEmpty) out.nick = pickNick(body, context: false);
       if (out.avatar.isEmpty) out.avatar = pickAvatar(body);
       if (out.level.isEmpty) out.level = pickLevel(body);
+    }
+    if (hyId.value.isEmpty) {
+      final h = _hyIdRe.firstMatch(body);
+      if (h != null) hyId.value = h.group(0)!;
     }
     return out;
   }
@@ -421,12 +416,10 @@ class UserProfile extends GetxService {
 
   String _clean(String s) => _decodeUnicode(s).trim();
 
-  String _decodeUnicode(String s) {
-    return s.replaceAllMapped(
-      RegExp(r'\\u([0-9a-fA-F]{4})'),
-      (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
-    );
-  }
+  String _decodeUnicode(String s) => s.replaceAllMapped(
+        RegExp(r'\\u([0-9a-fA-F]{4})'),
+        (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+      );
 
   String _unescapeHtml(String s) {
     var out = s
@@ -436,13 +429,10 @@ class UserProfile extends GetxService {
         .replaceAll('&lt;', '<')
         .replaceAll('&gt;', '>')
         .replaceAll('&nbsp;', ' ');
-    out = out.replaceAllMapped(
-      RegExp(r'&#(\d{2,5});'),
-      (m) {
-        final c = int.tryParse(m.group(1)!) ?? 0;
-        return (c > 0 && c < 0x10FFFF) ? String.fromCharCode(c) : '';
-      },
-    );
+    out = out.replaceAllMapped(RegExp(r'&#(\d{2,5});'), (m) {
+      final c = int.tryParse(m.group(1)!) ?? 0;
+      return (c > 0 && c < 0x10FFFF) ? String.fromCharCode(c) : '';
+    });
     return out.replaceAll('&amp;', '&');
   }
 
@@ -451,6 +441,7 @@ class UserProfile extends GetxService {
     avatar.value = '';
     uid.value = '';
     level.value = '';
+    hyId.value = '';
     error.value = '';
     diag.value = '';
     updatedAt.value = 0;
@@ -460,7 +451,7 @@ class UserProfile extends GetxService {
     try {
       final p = await SharedPreferences.getInstance();
       for (final k in const [
-        _kNick, _kAvatar, _kUid, _kLevel, _kTs, _kNickManual, _kLevelManual,
+        _kNick, _kAvatar, _kUid, _kLevel, _kHyId, _kTs, _kNickManual, _kLevelManual,
       ]) {
         await p.remove(k);
       }
