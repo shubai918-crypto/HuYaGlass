@@ -10,10 +10,12 @@ import 'huya_wup.dart';
 
 /// 登录用户真实资料
 ///
-/// 昵称 / 虎牙号 只接受「与 hy_xxx 邻接」或「官方 JSON 键」的证据，
-/// 绝不从首页推荐位猜名字（那会捞到主播「金铲铲之战赛事」）。
-/// 等级宁缺不猜：范围 1–120 且候选唯一才采用。
-/// WUP 与个人中心 HTML **并发**发起，谁先给出可信数据就用谁。
+/// 采信规则（防「金铲铲之战赛事」那类污染）：
+///   · 只在 **UID 邻域**（±1200 字符）里取字段 —— 推荐位主播块里是他们自己的 uid；
+///   · 昵称必须满足其一：与 hy_xxx 邻接 / 官方 JSON 键 / 个人中心专属 class；
+///   · 首页额外要求 **同窗口出现头像 URL** 才采信；
+///   · 等级范围 1–120，多候选不猜。
+/// WUP 与 HTML 并发；WUP 不通时 HTML 仍可得，另有「从抓包导入」离线通道。
 class UserProfile extends GetxService {
   static UserProfile get to => Get.find();
 
@@ -32,7 +34,7 @@ class UserProfile extends GetxService {
   final nickManual = false.obs;
   final levelManual = false.obs;
 
-  static const int _schema = 3;
+  static const int _schema = 4;
   static const _kSchema = 'up_schema';
   static const _kNick = 'up_nick';
   static const _kAvatar = 'up_avatar';
@@ -67,7 +69,6 @@ class UserProfile extends GetxService {
     RegExp(r'class="username"[^>]*>\s*([^<]{1,32})\s*<'),
     RegExp(r'class="user-nick"[^>]*>\s*([^<]{1,32})\s*<'),
     RegExp(r'id="nick"[^>]*>\s*([^<]{1,32})\s*<'),
-    RegExp(r'class="name"[^>]*>\s*([^<]{1,32})\s*<'),
   ];
 
   static final List<RegExp> _avatarJson = [
@@ -78,6 +79,13 @@ class UserProfile extends GetxService {
   ];
   static final RegExp _avatarSrc =
       RegExp(r'src="([^"]*msstatic\.com/avatar/[^"]+)"');
+
+  static final List<RegExp> _levelRes = [
+    RegExp(r'"(?:level|iLevel|userLevel|uLevel|grade|userGrade)"\s*:\s*"?(\d{1,3})"?'),
+    RegExp(r'class="[^"]*level[^"]*"[^>]*>\s*(?:Lv\.?\s*)?(\d{1,3})'),
+    RegExp(r'Lv\.?\s*(\d{1,3})'),
+    RegExp(r'等级[^\d]{0,8}(\d{1,3})'),
+  ];
 
   static const Set<String> _badNicks = {
     'null', 'undefined', 'false', 'true', '0', '虎牙', '虎牙直播', 'huya', 'HUYA',
@@ -201,74 +209,86 @@ class UserProfile extends GetxService {
     return out.replaceAll('&amp;', '&');
   }
 
-  /// 只信任「与 hy_xxx 同窗口」或官方 JSON 键；个人中心可全局取
-  HuyaBaseInfo _parseHtml(String raw, String uid, {required bool userScoped}) {
-    if (raw.isEmpty) return HuyaBaseInfo();
-    final body = _unescape(raw);
-    final windows = <String>[];
-    if (uid.isNotEmpty) {
-      for (final m in RegExp(uid).allMatches(body).take(6)) {
-        final s = (m.start - 1200).clamp(0, body.length);
-        final e = (m.start + 1200).clamp(0, body.length);
-        windows.add(body.substring(s, e));
+  String _pickNick(String t, String uid, {required bool html}) {
+    final adj = HuyaProfileApi.nickBeforeHy.firstMatch(t);
+    if (adj != null && _okNick(adj.group(1)!, uid)) return adj.group(1)!;
+    for (final re in _nickJson) {
+      final m = re.firstMatch(t);
+      if (m != null) {
+        final v = _decodeU(m.group(1)!).trim();
+        if (_okNick(v, uid)) return v;
       }
     }
-    String nick = '', av = '', hy = '';
-
-    String scan(String t, {required bool html}) {
-      final adj = HuyaProfileApi.nickBeforeHy.firstMatch(t);
-      if (adj != null && _okNick(adj.group(1)!, uid)) return adj.group(1)!;
-      for (final re in _nickJson) {
+    if (html) {
+      for (final re in _nickHtml) {
         final m = re.firstMatch(t);
         if (m != null) {
           final v = _decodeU(m.group(1)!).trim();
           if (_okNick(v, uid)) return v;
         }
       }
-      if (html) {
-        for (final re in _nickHtml) {
-          final m = re.firstMatch(t);
-          if (m != null) {
-            final v = _decodeU(m.group(1)!).trim();
-            if (_okNick(v, uid)) return v;
-          }
-        }
-      }
-      return '';
     }
+    return '';
+  }
 
-    String pickAv(String t) {
-      for (final re in _avatarJson) {
-        final m = re.firstMatch(t);
-        if (m != null && m.group(1)!.startsWith('http')) return m.group(1)!;
-      }
-      final s = _avatarSrc.firstMatch(t);
-      if (s != null) return s.group(1)!;
-      return HuyaProfileApi.avatarUrl.firstMatch(t)?.group(0) ?? '';
+  String _pickAvatar(String t) {
+    for (final re in _avatarJson) {
+      final m = re.firstMatch(t);
+      if (m != null && m.group(1)!.startsWith('http')) return m.group(1)!;
     }
+    final s = _avatarSrc.firstMatch(t);
+    if (s != null) return s.group(1)!;
+    return HuyaProfileApi.avatarUrl.firstMatch(t)?.group(0) ?? '';
+  }
 
-    // 窗口里必须同时出现 hy_ 才认昵称，杜绝推荐位污染
-    for (final w in windows) {
-      final hasHy = HuyaProfileApi.hyIdRe.hasMatch(w);
-      if (nick.isEmpty && hasHy) nick = scan(w, html: true);
-      if (av.isEmpty && hasHy) av = pickAv(w);
+  String _pickLevel(String t) {
+    for (final re in _levelRes) {
+      final m = re.firstMatch(t);
+      if (m != null) {
+        final n = int.tryParse(m.group(1)!) ?? 0;
+        if (n > 0 && n <= 120) return m.group(1)!;
+      }
+    }
+    return '';
+  }
+
+  /// UID 邻域扫描；requireAvatar=true 时昵称需同窗口有头像才采信
+  HuyaBaseInfo _scanUidWindows(String raw, String uid, {required bool requireAvatar}) {
+    final out = HuyaBaseInfo();
+    if (raw.isEmpty || uid.isEmpty) return out;
+    final body = _unescape(raw);
+    String nick = '', av = '', hy = '', lv = '';
+    final excerpts = <String>[];
+
+    for (final m in RegExp(uid).allMatches(body).take(6)) {
+      final s = (m.start - 1200).clamp(0, body.length);
+      final e = (m.start + 1200).clamp(0, body.length);
+      final w = body.substring(s, e);
+      if (excerpts.length < 2) {
+        final cs = (m.start - 160).clamp(0, body.length);
+        final ce = (m.start + 220).clamp(0, body.length);
+        excerpts.add(body.substring(cs, ce).replaceAll(RegExp(r'\s+'), ' '));
+      }
+      final wAv = _pickAvatar(w);
+      if (av.isEmpty && wAv.isNotEmpty) av = wAv;
       if (hy.isEmpty) hy = HuyaProfileApi.hyIdRe.firstMatch(w)?.group(0) ?? '';
+      if (lv.isEmpty) lv = _pickLevel(w);
+      if (nick.isEmpty) {
+        final trust = !requireAvatar || wAv.isNotEmpty || hy.isNotEmpty;
+        if (trust) nick = _pickNick(w, uid, html: true);
+      }
     }
-    if (userScoped) {
-      if (nick.isEmpty) nick = scan(body, html: true);
-      if (av.isEmpty) av = pickAv(body);
-      if (hy.isEmpty) hy = HuyaProfileApi.hyIdRe.firstMatch(body)?.group(0) ?? '';
-    }
-    return HuyaBaseInfo(nick: nick, avatar: av, hyId: hy);
+    return HuyaBaseInfo(
+      nick: nick, avatar: av, hyId: hy, level: lv,
+      diag: excerpts.isEmpty ? '' : 'UID 邻域片段:\n  ${excerpts.join("\n  ")}',
+    );
   }
 
   Future<String> _get(String url, String cookie) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 6)
-      ..idleTimeout = const Duration(seconds: 3);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     try {
       final req = await client.getUrl(Uri.parse(url)).timeout(const Duration(seconds: 7));
-      req.persistentConnection = false;
+      req.persistentConnection = true;
       req.headers.set('User-Agent',
           'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36');
       req.headers.set('Referer', 'https://www.huya.com/');
@@ -310,7 +330,6 @@ class UserProfile extends GetxService {
     String lv = levelManual.value ? level.value : '';
 
     try {
-      // WUP 与个人中心 HTML 并发
       final wupF = HuyaProfileApi.baseInfo(cookie);
       final icenterF = _get('https://i.huya.com/', cookie);
       final homeF = _get('https://www.huya.com/', cookie);
@@ -325,30 +344,35 @@ class UserProfile extends GetxService {
       if (icenter.isEmpty) {
         log.add('✗ 个人中心 — 无响应');
       } else {
-        final p = _parseHtml(icenter, '$id', userScoped: true);
+        // 个人中心是本人页面：可全局取
+        final body = _unescape(icenter);
+        final n = _pickNick(body, '$id', html: true);
+        final a = _pickAvatar(body);
+        final h = HuyaProfileApi.hyIdRe.firstMatch(body)?.group(0) ?? '';
+        final l = _pickLevel(body);
         final hits = <String>[];
-        if (nick.isEmpty && p.nick.isNotEmpty) { nick = p.nick; hits.add('昵称'); }
-        if (av.isEmpty && p.avatar.isNotEmpty) { av = p.avatar; hits.add('头像'); }
-        if (p.hyId.isNotEmpty && hyId.value.isEmpty) hyId.value = p.hyId;
+        if (nick.isEmpty && n.isNotEmpty) { nick = n; hits.add('昵称'); }
+        if (av.isEmpty && a.isNotEmpty) { av = a; hits.add('头像'); }
+        if (lv.isEmpty && l.isNotEmpty) { lv = l; hits.add('等级'); }
+        if (hyId.value.isEmpty && h.isNotEmpty) hyId.value = h;
         log.add(hits.isEmpty
-            ? '· 个人中心 ${icenter.length}B — 无新字段'
+            ? '· 个人中心 ${icenter.length}B — SPA 壳，无内联字段'
             : '✓ 个人中心 — ${hits.join("/")}');
       }
 
-      if (nick.isEmpty || av.isEmpty) {
-        final home = await homeF;
-        if (home.isEmpty) {
-          log.add('✗ 虎牙首页 — 无响应');
-        } else {
-          final p = _parseHtml(home, '$id', userScoped: false);
-          final hits = <String>[];
-          if (nick.isEmpty && p.nick.isNotEmpty) { nick = p.nick; hits.add('昵称'); }
-          if (av.isEmpty && p.avatar.isNotEmpty) { av = p.avatar; hits.add('头像'); }
-          if (p.hyId.isNotEmpty && hyId.value.isEmpty) hyId.value = p.hyId;
-          log.add(hits.isEmpty
-              ? '· 虎牙首页 ${home.length}B — UID 邻域无 hy_ 证据，跳过'
-              : '✓ 虎牙首页 UID 邻域 — ${hits.join("/")}');
-        }
+      final home = await homeF;
+      if (home.isEmpty) {
+        log.add('✗ 虎牙首页 — 无响应');
+      } else {
+        final p = _scanUidWindows(home, '$id', requireAvatar: true);
+        final hits = <String>[];
+        if (nick.isEmpty && p.nick.isNotEmpty) { nick = p.nick; hits.add('昵称'); }
+        if (av.isEmpty && p.avatar.isNotEmpty) { av = p.avatar; hits.add('头像'); }
+        if (lv.isEmpty && p.level.isNotEmpty) { lv = p.level; hits.add('等级'); }
+        if (hyId.value.isEmpty && p.hyId.isNotEmpty) hyId.value = p.hyId;
+        log.add(hits.isEmpty
+            ? '· 虎牙首页 ${home.length}B — UID 邻域未命中\n${p.diag}'
+            : '✓ 虎牙首页 UID 邻域 — ${hits.join("/")}');
       }
 
       if (lv.isEmpty) {
@@ -383,16 +407,16 @@ class UserProfile extends GetxService {
     }
   }
 
-  /// 从抓包文本导入（离线通道，立即可用）
   Future<String> importFromCapture(String text) async {
     final r = HuyaProfileApi.parseCapture(text);
-    if (!r.useful && r.hyId.isEmpty) return r.diag;
+    if (!r.useful && r.hyId.isEmpty && r.level.isEmpty) return r.diag;
     if (r.nick.isNotEmpty) {
       nickname.value = r.nick;
       nickManual.value = false;
     }
     if (r.avatar.isNotEmpty) avatar.value = r.avatar;
     if (r.hyId.isNotEmpty) hyId.value = r.hyId;
+    if (r.level.isNotEmpty && !levelManual.value) level.value = r.level;
     updatedAt.value = DateTime.now().millisecondsSinceEpoch;
     error.value = nickname.isEmpty ? '未识别到昵称，可手动填写' : '';
     diag.value = '${diag.value}\n${r.diag}'.trim();
